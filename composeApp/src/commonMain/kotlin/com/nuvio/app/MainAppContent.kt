@@ -18,6 +18,8 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
@@ -43,6 +45,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation3.runtime.NavKey
@@ -206,6 +209,13 @@ import com.nuvio.app.features.watchprogress.toContinueWatchingItem
 import com.nuvio.app.navigation.*
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
+import com.nuvio.app.features.cast.CastDevicePickerSheet
+import com.nuvio.app.features.cast.CastMiniBar
+import com.nuvio.app.features.cast.CastRemotePlayerOverlay
+import com.nuvio.app.features.cast.CastSessionManager
+import com.nuvio.app.features.cast.isCastingUiAvailable
+import com.nuvio.app.features.favorites.FavoritesRepository
+import com.nuvio.app.features.favorites.toFavoriteItem
 import com.nuvio.app.features.servers.MediaFileDetailsRequest
 import com.nuvio.app.features.servers.ServerRepository
 import com.nuvio.app.features.servers.canInspectMediaFileDetails
@@ -307,6 +317,14 @@ internal fun MainAppContent(
         var selectedPosterActionTarget by remember { mutableStateOf<PosterActionTarget?>(null) }
         var selectedPosterAnchor by remember { mutableStateOf<PosterZoomAnchor?>(null) }
         var fileDetailsRequest by remember { mutableStateOf<MediaFileDetailsRequest?>(null) }
+        val castUiAvailable = remember { isCastingUiAvailable() }
+        val appCastState by CastSessionManager.state.collectAsStateWithLifecycle()
+        var showAppCastRemote by remember { mutableStateOf(false) }
+        var showAppCastPicker by remember { mutableStateOf(false) }
+        val favoritesUiState by remember {
+            FavoritesRepository.ensureLoaded()
+            FavoritesRepository.uiState
+        }.collectAsStateWithLifecycle()
         val posterOverlayHazeState = rememberHazeState()
         var selectedContinueWatchingForActions by remember { mutableStateOf<ContinueWatchingItem?>(null) }
         var selectedContinueWatchingZoomAnchor by remember { mutableStateOf<PosterZoomAnchor?>(null) }
@@ -690,6 +708,12 @@ internal fun MainAppContent(
             authenticatedState != null && !authenticatedState.isAnonymous
         }
         syncProfileId?.let(SyncManager::pullAllForProfile)
+        var skippedInitialMariaDbForeground = false
+        launch(Dispatchers.Default) {
+            com.nuvio.app.core.sync.mariadb.MariaDbSyncRepository.syncIfEnabled(
+                activeProfileId ?: ProfileRepository.activeProfileId,
+            )
+        }
         try {
             AppForegroundMonitor.events().collect { visibility ->
                 when (visibility) {
@@ -703,6 +727,15 @@ internal fun MainAppContent(
                             SyncManager.requestForegroundPull(syncProfileId)
                         } else {
                             SyncManager.stopPeriodicNuvioSyncPull()
+                        }
+                        if (!skippedInitialMariaDbForeground) {
+                            skippedInitialMariaDbForeground = true
+                        } else {
+                            launch(Dispatchers.Default) {
+                                com.nuvio.app.core.sync.mariadb.MariaDbSyncRepository.syncIfEnabled(
+                                    activeProfileId ?: ProfileRepository.activeProfileId,
+                                )
+                            }
                         }
                     }
                     AppVisibility.Background -> {
@@ -1909,6 +1942,8 @@ internal fun MainAppContent(
                 key(posterActionTarget) {
                     val preview = posterActionTarget.preview
                     val isSaved = LibraryRepository.isSaved(preview.id, preview.type)
+                    val isFavorite = favoritesUiState.items.any { it.id == preview.id && it.type.equals(preview.type, ignoreCase = true) } ||
+                        FavoritesRepository.isFavorite(preview.id, preview.type)
                     val isWatched = WatchingState.isPosterWatched(
                         watchedKeys = watchedUiState.watchedKeys,
                         item = preview,
@@ -2089,6 +2124,26 @@ internal fun MainAppContent(
                                     ),
                                 )
                             }
+                            add(
+                                PosterZoomOverlayAction(
+                                    icon = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                    label = if (isFavorite) {
+                                        stringResource(Res.string.hero_remove_from_favorites)
+                                    } else {
+                                        stringResource(Res.string.hero_add_to_favorites)
+                                    },
+                                    onSelected = {
+                                        FavoritesRepository.toggle(
+                                            (posterActionTarget.libraryItem?.toFavoriteItem(
+                                                favoritedAtEpochMs = com.nuvio.app.features.library.LibraryClock.nowEpochMs(),
+                                            ))
+                                                ?: preview.toFavoriteItem(
+                                                    favoritedAtEpochMs = com.nuvio.app.features.library.LibraryClock.nowEpochMs(),
+                                                ),
+                                        )
+                                    },
+                                ),
+                            )
                         },
                         hazeState = posterOverlayHazeState,
                         onDismissed = {
@@ -2384,6 +2439,37 @@ internal fun MainAppContent(
                     .align(Alignment.BottomCenter)
                     .zIndex(15f),
             )
+
+            if (castUiAvailable && currentRoute !is PlayerRoute && appCastState.connectedDevice != null) {
+                CastMiniBar(
+                    onOpenRemote = { showAppCastRemote = true },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 84.dp)
+                        .zIndex(14f),
+                )
+            } else if (showAppCastRemote && appCastState.connectedDevice == null) {
+                showAppCastRemote = false
+            }
+
+            if (castUiAvailable && showAppCastRemote && appCastState.connectedDevice != null && currentRoute !is PlayerRoute) {
+                CastRemotePlayerOverlay(
+                    state = appCastState,
+                    onSwitchDevice = { showAppCastPicker = true },
+                    onBack = { showAppCastRemote = false },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(18f),
+                )
+            }
+
+            if (castUiAvailable) {
+                CastDevicePickerSheet(
+                    visible = showAppCastPicker,
+                    mediaRequest = appCastState.activeMedia,
+                    onDismiss = { showAppCastPicker = false },
+                )
+            }
 
             NuvioToastHost(
                 modifier = Modifier

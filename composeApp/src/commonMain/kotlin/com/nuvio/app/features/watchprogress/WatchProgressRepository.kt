@@ -1528,6 +1528,27 @@ object WatchProgressRepository {
         return storedEntries.resolveIdentityForUpsert(entry)
     }
 
+    internal fun exportForMariaDb(profileId: Int): List<WatchProgressEntry> {
+        ensureLoaded()
+        if (currentProfileId != profileId) {
+            loadFromDisk(profileId)
+        }
+        return localEntriesSnapshot()
+    }
+
+    internal fun applyMariaDbEntries(profileId: Int, merged: Map<String, WatchProgressEntry>) {
+        ensureLoaded()
+        if (currentProfileId != profileId) {
+            loadFromDisk(profileId)
+        }
+        replaceLocalEntries(merged)
+        hasLoaded = true
+        hasLoadedNuvioRemoteProgress = true
+        publish()
+        persist()
+        resolveRemoteMetadata()
+    }
+
     private fun pushScrobbleToServer(entry: WatchProgressEntry, profileId: Int) {
         if (ServerItemRef.isServerId(entry.parentMetaId)) return
         val operationGeneration = profileGeneration.takeIf { profileId == currentProfileId }

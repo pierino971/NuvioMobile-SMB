@@ -135,7 +135,13 @@ import com.nuvio.app.features.details.components.TabletDetailHero
 import com.nuvio.app.features.details.components.TrailerPlayerPopup
 import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.mdblist.MdbListSettingsRepository
+import com.nuvio.app.features.favorites.FavoritesRepository
+import com.nuvio.app.features.favorites.toFavoriteItem
+import com.nuvio.app.features.library.LibraryClock
 import com.nuvio.app.features.library.LibraryRepository
+import com.nuvio.app.features.servers.MediaFileDetailsRequest
+import com.nuvio.app.features.servers.canInspectMediaFileDetails
+import com.nuvio.app.core.ui.MediaFileDetailsDialog
 import com.nuvio.app.features.library.PendingTrackingMembershipRemoval
 import com.nuvio.app.features.library.TrackingMembershipRemovalConfirmationHost
 import com.nuvio.app.features.library.executeTrackingMembershipOperation
@@ -276,6 +282,11 @@ fun MetaDetailsScreen(
     var episodeToRate by remember(type, id) { mutableStateOf<MetaVideo?>(null) }
     val episodeOverlayHazeState = rememberHazeState()
     var selectedSeasonForActions by remember(type, id) { mutableStateOf<Int?>(null) }
+    var fileDetailsRequest by remember(type, id) { mutableStateOf<MediaFileDetailsRequest?>(null) }
+    val favoritesUiState by remember {
+        FavoritesRepository.ensureLoaded()
+        FavoritesRepository.uiState
+    }.collectAsStateWithLifecycle()
     val commentsEnabled by remember {
         TraktCommentsSettings.ensureLoaded()
         TraktCommentsSettings.enabled
@@ -540,6 +551,25 @@ fun MetaDetailsScreen(
                     meta.type,
                 ) {
                     LibraryRepository.isSaved(meta.id, meta.type)
+                }
+                val isFavorite = remember(favoritesUiState.items, meta.id, meta.type) {
+                    FavoritesRepository.isFavorite(meta.id, meta.type)
+                }
+                val toggleFavorite: () -> Unit = {
+                    FavoritesRepository.toggle(
+                        meta.toFavoriteItem(favoritedAtEpochMs = LibraryClock.nowEpochMs()),
+                    )
+                }
+                val openFileDetails: (() -> Unit)? = if (canInspectMediaFileDetails(meta.id, meta.type)) {
+                    {
+                        fileDetailsRequest = MediaFileDetailsRequest.CatalogItem(
+                            type = meta.type,
+                            metaId = meta.id,
+                            title = meta.name,
+                        )
+                    }
+                } else {
+                    null
                 }
                 val isWatched = remember(watchedUiState.watchedKeys, fullyWatchedSeriesKeys, metaPreview) {
                     WatchingState.isPosterWatched(
@@ -1287,6 +1317,7 @@ fun MetaDetailsScreen(
                                                             playEnabled = isPrimaryPlayEnabled,
                                                             isSaved = isSaved,
                                                             isWatched = isWatched,
+                                                            isFavorite = isFavorite,
                                                             isTablet = true,
                                                             shuffleEnabled = shuffleSettings.enabled,
                                                             onPlayClick = onPrimaryPlayClick,
@@ -1295,6 +1326,8 @@ fun MetaDetailsScreen(
                                                             onWatchedClick = toggleWatched,
                                                             onSaveClick = toggleSaved,
                                                             onSaveLongClick = openLibraryListPicker,
+                                                            onFavoriteClick = toggleFavorite,
+                                                            onFileDetailsClick = openFileDetails,
                                                         )
                                                     }
                                                 } else {
@@ -1338,12 +1371,15 @@ fun MetaDetailsScreen(
                                         isPrimaryPlayEnabled = isPrimaryPlayEnabled,
                                         isSaved = isSaved,
                                         isWatched = isWatched,
+                                        isFavorite = isFavorite,
                                         onPrimaryPlayClick = onPrimaryPlayClick,
                                         onShuffleClick = onShuffleClick,
                                         shuffleEnabled = shuffleSettings.enabled,
                                         onPrimaryPlayLongClick = onPrimaryPlayLongClick,
                                         onSaveClick = toggleSaved,
                                         onSaveLongClick = openLibraryListPicker,
+                                        onFavoriteClick = toggleFavorite,
+                                        onFileDetailsClick = openFileDetails,
                                         onWatchedClick = toggleWatched,
                                         showManualPlayOption = showManualPlayOption,
                                         preferredEpisodeSeasonNumber = seriesAction?.seasonNumber,
@@ -1552,6 +1588,18 @@ fun MetaDetailsScreen(
                                 hasActiveRewatch = selectedEpisodeRewatches.isNotEmpty(),
                                 onMarkRewatched = { EpisodeRewatchActions.markRewatched(meta, selectedEpisode) },
                                 onUnmarkRewatched = { EpisodeRewatchActions.unmarkRewatched(meta, selectedEpisode) },
+                                onFileDetailsClick = if (canInspectMediaFileDetails(meta.id, meta.type, selectedEpisode.id)) {
+                                    {
+                                        fileDetailsRequest = MediaFileDetailsRequest.CatalogItem(
+                                            type = meta.type,
+                                            metaId = meta.id,
+                                            videoId = selectedEpisode.id,
+                                            season = selectedEpisode.season,
+                                            episode = selectedEpisode.episode,
+                                            title = selectedEpisode.title,
+                                        )
+                                    }
+                                } else null,
                             )
                         }
 
@@ -1608,8 +1656,14 @@ fun MetaDetailsScreen(
                                         areCurrentlyWatched = false,
                                     )
                                 },
+                                onFileDetailsClick = openFileDetails,
                             )
                         }
+
+                        MediaFileDetailsDialog(
+                            request = fileDetailsRequest,
+                            onDismiss = { fileDetailsRequest = null },
+                        )
 
                         if (inAppTrailerPlaybackEnabled) {
                             TrailerPlayerPopup(
@@ -2179,12 +2233,15 @@ private fun LazyListScope.configuredMetaSectionItems(
     isPrimaryPlayEnabled: Boolean,
     isSaved: Boolean,
     isWatched: Boolean,
+    isFavorite: Boolean = false,
     onPrimaryPlayClick: () -> Unit,
     onShuffleClick: (() -> Unit)?,
     shuffleEnabled: Boolean,
     onPrimaryPlayLongClick: (() -> Unit)?,
     onSaveClick: () -> Unit,
     onSaveLongClick: (() -> Unit)?,
+    onFavoriteClick: (() -> Unit)? = null,
+    onFileDetailsClick: (() -> Unit)? = null,
     onWatchedClick: () -> Unit,
     showManualPlayOption: Boolean,
     preferredEpisodeSeasonNumber: Int?,
@@ -2427,12 +2484,15 @@ private fun ConfiguredMetaSections(
     isPrimaryPlayEnabled: Boolean,
     isSaved: Boolean,
     isWatched: Boolean,
+    isFavorite: Boolean = false,
     onPrimaryPlayClick: () -> Unit,
     onShuffleClick: (() -> Unit)?,
     shuffleEnabled: Boolean,
     onPrimaryPlayLongClick: (() -> Unit)?,
     onSaveClick: () -> Unit,
     onSaveLongClick: (() -> Unit)?,
+    onFavoriteClick: (() -> Unit)? = null,
+    onFileDetailsClick: (() -> Unit)? = null,
     onWatchedClick: () -> Unit,
     showManualPlayOption: Boolean,
     preferredEpisodeSeasonNumber: Int?,
@@ -2479,6 +2539,7 @@ private fun ConfiguredMetaSections(
                     playEnabled = isPrimaryPlayEnabled,
                     isSaved = isSaved,
                     isWatched = isWatched,
+                    isFavorite = isFavorite,
                     isTablet = isTablet,
                     shuffleEnabled = shuffleEnabled,
                     onPlayClick = onPrimaryPlayClick,
@@ -2487,6 +2548,8 @@ private fun ConfiguredMetaSections(
                     onWatchedClick = onWatchedClick,
                     onSaveClick = onSaveClick,
                     onSaveLongClick = onSaveLongClick,
+                    onFavoriteClick = onFavoriteClick,
+                    onFileDetailsClick = onFileDetailsClick,
                 )
             }
             MetaScreenSectionKey.OVERVIEW -> {

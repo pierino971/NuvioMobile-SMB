@@ -117,7 +117,13 @@ internal fun AppGate(
         if (!ownsAppRuntime) return@LaunchedEffect
         NetworkStatusRepository.ensureStarted()
         MemberAccessRepository.ensureStarted()
-        ProfileRepository.loadCachedProfiles()
+        com.nuvio.app.core.sync.mariadb.MariaDbSyncRepository.setStartupHydrating(true)
+        try {
+            com.nuvio.app.features.favorites.FavoritesRepository.ensureLoaded()
+            ProfileRepository.loadCachedProfiles()
+        } finally {
+            com.nuvio.app.core.sync.mariadb.MariaDbSyncRepository.setStartupHydrating(false)
+        }
         AvatarRepository.fetchAvatars()
     }
 

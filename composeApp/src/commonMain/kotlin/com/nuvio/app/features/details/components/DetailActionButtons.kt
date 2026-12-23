@@ -22,6 +22,9 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CheckCircleOutline
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.Icon
@@ -49,10 +52,13 @@ import com.nuvio.app.core.ui.backdropControlColor
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.action_play
 import nuvio.composeapp.generated.resources.details_actions_menu_label
+import nuvio.composeapp.generated.resources.hero_add_to_favorites
 import nuvio.composeapp.generated.resources.hero_add_to_library
 import nuvio.composeapp.generated.resources.hero_mark_unwatched
 import nuvio.composeapp.generated.resources.hero_mark_watched
+import nuvio.composeapp.generated.resources.hero_remove_from_favorites
 import nuvio.composeapp.generated.resources.hero_remove_from_library
+import nuvio.composeapp.generated.resources.media_file_details_action
 import nuvio.composeapp.generated.resources.playback_unavailable
 import nuvio.composeapp.generated.resources.random_episode_title
 import nuvio.composeapp.generated.resources.shuffle_stop
@@ -249,6 +255,7 @@ fun DetailActions(
     playEnabled: Boolean,
     isSaved: Boolean,
     isWatched: Boolean,
+    isFavorite: Boolean = false,
     isTablet: Boolean,
     shuffleEnabled: Boolean,
     onPlayClick: () -> Unit,
@@ -257,6 +264,8 @@ fun DetailActions(
     onWatchedClick: () -> Unit,
     onSaveClick: () -> Unit,
     onSaveLongClick: (() -> Unit)?,
+    onFavoriteClick: (() -> Unit)? = null,
+    onFileDetailsClick: (() -> Unit)? = null,
 ) {
     val shuffleAction = onShuffleClick?.let { onClick ->
         DetailSecondaryAction(
@@ -280,6 +289,16 @@ fun DetailActions(
                     onClick = onWatchedClick,
                 ),
             )
+            onFavoriteClick?.let { onClick ->
+                add(
+                    DetailSecondaryAction(
+                        label = stringResource(if (isFavorite) Res.string.hero_remove_from_favorites else Res.string.hero_add_to_favorites),
+                        icon = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                        isActive = isFavorite,
+                        onClick = onClick,
+                    ),
+                )
+            }
             add(
                 DetailSecondaryAction(
                     label = stringResource(if (isSaved) Res.string.hero_remove_from_library else Res.string.hero_add_to_library),
@@ -289,6 +308,15 @@ fun DetailActions(
                     onLongClick = onSaveLongClick,
                 ),
             )
+            onFileDetailsClick?.let { onClick ->
+                add(
+                    DetailSecondaryAction(
+                        label = stringResource(Res.string.media_file_details_action),
+                        icon = Icons.Default.Folder,
+                        onClick = onClick,
+                    ),
+                )
+            }
         },
         isTablet = isTablet,
         onPlayClick = onPlayClick,

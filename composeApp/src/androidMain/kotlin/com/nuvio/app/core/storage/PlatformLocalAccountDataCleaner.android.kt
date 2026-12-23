@@ -57,5 +57,7 @@ internal actual object PlatformLocalAccountDataCleaner {
                 .apply()
         }
         context.filesDir.resolve("nuvio_plugin_scrapers").deleteRecursively()
+        context.filesDir.resolve("favorites").deleteRecursively()
+        context.filesDir.resolve("library").deleteRecursively()
     }
 }

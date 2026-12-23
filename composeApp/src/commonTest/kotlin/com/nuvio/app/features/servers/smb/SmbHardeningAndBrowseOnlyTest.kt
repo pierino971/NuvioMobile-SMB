@@ -1,5 +1,9 @@
 package com.nuvio.app.features.servers.smb
 
+import com.nuvio.app.features.backup.BackupExportOptions
+import com.nuvio.app.features.backup.BackupImportMode
+import com.nuvio.app.features.backup.NuvioBackupCodec
+import com.nuvio.app.features.backup.NuvioBackupService
 import com.nuvio.app.features.library.LibraryItem
 import com.nuvio.app.features.library.LibraryLocalState
 import com.nuvio.app.features.library.updateAllLibrarySources
@@ -369,7 +373,45 @@ class SmbHardeningAndBrowseOnlyTest {
         assertTrue(afterUpdatingParent.first { it.path == "Temp" }.selected, "Browse-only child must stay selected")
     }
 
-    // Backup export/import browseOnly round-trip test is deferred to Milestone 3 (NuvioBackupService).
+    @Test
+    fun `backup export and import preserves browseOnly flag on ServerLibrary`() {
+        val conn = ServerConnection(
+            id = "c1",
+            providerId = SmbProvider.ID,
+            name = "NAS",
+            address = "smb://nas/Share",
+            remoteServerId = "nas:445/share",
+            remoteUserId = "guest",
+            userName = "Guest",
+            credentialRef = "k1",
+            libraries = listOf(
+                ServerLibrary("Movies", "Movies", ServerMediaKind.MOVIE, selected = true, browseOnly = false),
+                ServerLibrary("Temp", "Temp", ServerMediaKind.MIXED, selected = true, browseOnly = true),
+            ),
+        )
+        val exported = NuvioBackupService.buildExportPayload(
+            options = BackupExportOptions(includeLibrary = false, includeFavorites = false, includeServers = true, includeAddons = false),
+            connectionsProvider = { listOf(conn) },
+            tokenProvider = { null },
+        )
+        val raw = NuvioBackupCodec.encode(exported)
+        val decoded = assertNotNull(NuvioBackupCodec.decode(raw))
+
+        val stored = mutableListOf<ServerConnection>()
+        NuvioBackupService.applyImportPayload(
+            payload = decoded,
+            mode = BackupImportMode.REPLACE,
+            connectionsProvider = { emptyList() },
+            tokenProvider = { null },
+            storeServer = { c, _ -> stored += c },
+            removeServer = {},
+            notifyServersUpdated = {},
+        )
+
+        val importedConn = stored.single()
+        assertEquals(listOf("Movies"), importedConn.selectedLibraries.map { it.id })
+        assertEquals(listOf("Temp"), importedConn.browseOnlyLibraries.map { it.id })
+    }
 
     @Test
     fun `LibraryLocalState applyMariaDbItems skips persist when items are identical`() {

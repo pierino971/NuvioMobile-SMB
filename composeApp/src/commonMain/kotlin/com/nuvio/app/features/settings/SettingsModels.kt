@@ -25,8 +25,10 @@ import androidx.compose.material.icons.filled.Power
 import androidx.compose.material.icons.filled.QueuePlayNext
 import androidx.compose.material.icons.filled.RoundedCorner
 import androidx.compose.material.icons.filled.SmartDisplay
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.rounded.ImportExport
 import androidx.compose.material.icons.filled.VideoSettings
 import androidx.compose.material.icons.filled.ViewModule
 import androidx.compose.material.icons.rounded.Notifications
@@ -252,6 +254,16 @@ internal enum class SettingsPage(
         category = SettingsCategory.Services,
         parentPage = Root,
     ),
+    MariaDbSync(
+        titleRes = Res.string.compose_settings_page_mariadb,
+        category = SettingsCategory.You,
+        parentPage = Root,
+    ),
+    BackupTransfer(
+        titleRes = Res.string.compose_settings_page_backup_transfer,
+        category = SettingsCategory.You,
+        parentPage = Root,
+    ),
 }
 
 internal val SettingsPage.opensInlineOnTablet: Boolean
@@ -298,6 +310,8 @@ internal val SettingsPage.icon: ImageVector
         SettingsPage.MdbListRatings -> Icons.Default.Link
         SettingsPage.Debrid -> Icons.Default.Link
         SettingsPage.TraktAuthentication -> Icons.Default.Sync
+        SettingsPage.MariaDbSync -> Icons.Default.Storage
+        SettingsPage.BackupTransfer -> Icons.Rounded.ImportExport
         SettingsPage.PlaybackPlayer -> Icons.Default.SmartDisplay
         SettingsPage.PlaybackStreamSelection -> Icons.AutoMirrored.Filled.PlaylistPlay
         SettingsPage.PlaybackUpNext -> Icons.Default.QueuePlayNext

@@ -91,6 +91,9 @@ import com.nuvio.app.features.cloud.CloudLibraryItemType
 import com.nuvio.app.features.cloud.CloudLibraryRepository
 import com.nuvio.app.features.cloud.CloudLibraryUiState
 import com.nuvio.app.features.debrid.DebridSettingsRepository
+import com.nuvio.app.features.favorites.FavoriteItem
+import com.nuvio.app.features.favorites.FavoritesRepository
+import com.nuvio.app.features.favorites.toMetaPreview
 import com.nuvio.app.features.home.HomeCatalogSection
 import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.home.components.HomeEmptyStateCard
@@ -106,6 +109,7 @@ import com.nuvio.app.features.servers.tailscale.TailscaleConnectionState
 import com.nuvio.app.features.servers.tailscale.TailscaleRepository
 import com.nuvio.app.features.home.components.HomePosterCard
 import com.nuvio.app.features.home.components.HomeSkeletonRow
+import com.nuvio.app.features.home.components.PosterGridRow
 import com.nuvio.app.features.home.components.posterGridColumnCountForWidth
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.tracking.TrackingRefreshIntent
@@ -247,6 +251,23 @@ fun LibraryScreen(
     var libraryWatchedFilterName by rememberSaveable { mutableStateOf(LibraryWatchedFilter.ALL.name) }
     val libraryWatchedFilter = remember(libraryWatchedFilterName) {
         runCatching { LibraryWatchedFilter.valueOf(libraryWatchedFilterName) }.getOrDefault(LibraryWatchedFilter.ALL)
+    }
+    val favoritesUiState by remember {
+        FavoritesRepository.ensureLoaded()
+        FavoritesRepository.uiState
+    }.collectAsStateWithLifecycle()
+    var favoritesFilterName by rememberSaveable { mutableStateOf(FavoritesTypeFilter.ALL.name) }
+    val favoritesFilter = remember(favoritesFilterName) {
+        runCatching { FavoritesTypeFilter.valueOf(favoritesFilterName) }.getOrDefault(FavoritesTypeFilter.ALL)
+    }
+    val filteredFavoriteItems = remember(favoritesUiState.items, favoritesFilter) {
+        favoritesUiState.items.filter { item ->
+            when (favoritesFilter) {
+                FavoritesTypeFilter.ALL -> true
+                FavoritesTypeFilter.MOVIES -> item.canonicalType == "movie"
+                FavoritesTypeFilter.SERIES -> item.canonicalType == "series"
+            }
+        }
     }
     val coroutineScope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -597,7 +618,21 @@ fun LibraryScreen(
                 }
             }
 
-            if (sourceMode == LibraryViewMode.Cloud) {
+            if (sourceMode == LibraryViewMode.Favorites) {
+                favoritesLibraryContent(
+                    allFavorites = favoritesUiState.items,
+                    filteredFavorites = filteredFavoriteItems,
+                    selectedFilter = favoritesFilter,
+                    layoutMode = displaySettings.layoutMode,
+                    columns = gridColumns,
+                    watchedKeys = watchedUiState.watchedKeys,
+                    fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
+                    posterPattern = effectivePosterPattern,
+                    onFilterSelected = { filter -> favoritesFilterName = filter.name },
+                    onFavoriteClick = { fav -> onPreviewClick?.invoke(fav.toMetaPreview()) },
+                    onFavoriteLongClick = { fav -> onPreviewLongClick?.invoke(fav.toMetaPreview()) },
+                )
+            } else if (sourceMode == LibraryViewMode.Cloud) {
                 cloudLibraryContent(
                     uiState = cloudUiState,
                     selectedProviderId = selectedProviderId,
@@ -1188,6 +1223,11 @@ private fun LibrarySourceSwitch(
             onClick = { onModeSelected(LibraryViewMode.Saved) },
         )
         LibraryChip(
+            label = stringResource(Res.string.library_source_favorites),
+            selected = selectedMode == LibraryViewMode.Favorites,
+            onClick = { onModeSelected(LibraryViewMode.Favorites) },
+        )
+        LibraryChip(
             label = stringResource(Res.string.library_source_cloud),
             selected = selectedMode == LibraryViewMode.Cloud,
             onClick = { onModeSelected(LibraryViewMode.Cloud) },
@@ -1661,8 +1701,156 @@ private fun CloudLibrarySkeletonRow(
 
 private enum class LibraryViewMode {
     Saved,
+    Favorites,
     Cloud,
     Servers,
+}
+
+private enum class FavoritesTypeFilter {
+    ALL,
+    MOVIES,
+    SERIES,
+}
+
+private fun LazyListScope.favoritesLibraryContent(
+    allFavorites: List<FavoriteItem>,
+    filteredFavorites: List<FavoriteItem>,
+    selectedFilter: FavoritesTypeFilter,
+    layoutMode: LibraryLayoutMode,
+    columns: Int,
+    watchedKeys: Set<String>,
+    fullyWatchedSeriesKeys: Set<String>,
+    posterPattern: String,
+    onFilterSelected: (FavoritesTypeFilter) -> Unit,
+    onFavoriteClick: (FavoriteItem) -> Unit,
+    onFavoriteLongClick: (FavoriteItem) -> Unit,
+) {
+    if (allFavorites.isEmpty()) {
+        item(key = "favorites-empty") {
+            HomeEmptyStateCard(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                title = stringResource(Res.string.library_favorites_empty_title),
+                message = stringResource(Res.string.library_favorites_empty_message),
+            )
+        }
+        return
+    }
+
+    val movieCount = allFavorites.count { it.canonicalType == "movie" }
+    val seriesCount = allFavorites.count { it.canonicalType == "series" }
+    item(key = "favorites-filter-bar") {
+        val scrollState = rememberScrollState()
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .focusProperties { canFocus = false }
+                .horizontalScroll(scrollState),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            LibraryChip(
+                label = "${stringResource(Res.string.library_favorites_filter_all)} (${allFavorites.size})",
+                selected = selectedFilter == FavoritesTypeFilter.ALL,
+                onClick = { onFilterSelected(FavoritesTypeFilter.ALL) },
+            )
+            LibraryChip(
+                label = "${stringResource(Res.string.library_favorites_filter_movies)} ($movieCount)",
+                selected = selectedFilter == FavoritesTypeFilter.MOVIES,
+                onClick = { onFilterSelected(FavoritesTypeFilter.MOVIES) },
+            )
+            LibraryChip(
+                label = "${stringResource(Res.string.library_favorites_filter_series)} ($seriesCount)",
+                selected = selectedFilter == FavoritesTypeFilter.SERIES,
+                onClick = { onFilterSelected(FavoritesTypeFilter.SERIES) },
+            )
+        }
+    }
+
+    if (filteredFavorites.isEmpty()) {
+        item(key = "favorites-filter-empty") {
+            HomeEmptyStateCard(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                title = stringResource(Res.string.library_favorites_empty_title),
+                message = stringResource(Res.string.library_favorites_empty_message),
+            )
+        }
+        return
+    }
+
+    val deduped = filteredFavorites.distinctBy { it.canonicalKey }
+    if (layoutMode == LibraryLayoutMode.HORIZONTAL) {
+        val groups = buildList {
+            val movies = deduped.filter { it.canonicalType == "movie" }
+            val series = deduped.filter { it.canonicalType == "series" }
+            if (movies.isNotEmpty()) add("movie" to movies)
+            if (series.isNotEmpty()) add("series" to series)
+        }
+        items(
+            items = groups,
+            key = { (type, _) -> "favorites-horizontal:$type" },
+        ) { (type, groupItems) ->
+            val label = if (type == "movie") {
+                stringResource(Res.string.library_favorites_filter_movies)
+            } else {
+                stringResource(Res.string.library_favorites_filter_series)
+            }
+            NuvioShelfSection(
+                title = "$label (${groupItems.size})",
+                entries = groupItems,
+                modifier = libraryContentTransitionModifier(),
+                headerHorizontalPadding = 16.dp,
+                rowContentPadding = PaddingValues(horizontal = 16.dp),
+                key = { fav -> "fav-card:${fav.canonicalKey}" },
+                animatePlacement = true,
+            ) { fav ->
+                val posterItem = remember(fav, posterPattern) {
+                    fav.toMetaPreview().let {
+                        if (posterPattern.isNotBlank()) it.withCustomPosterUrl(posterPattern) else it
+                    }
+                }
+                HomePosterCard(
+                    item = posterItem,
+                    isWatched = WatchingState.isPosterWatched(
+                        watchedKeys = watchedKeys,
+                        item = posterItem,
+                        fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
+                    ),
+                    onClick = { onFavoriteClick(fav) },
+                    onLongClick = { onFavoriteLongClick(fav) },
+                )
+            }
+        }
+    } else {
+        items(
+            items = deduped.chunked(columns),
+            key = { row -> "favorites-vertical:${row.first().canonicalKey}" },
+        ) { rowItems ->
+            val previews = remember(rowItems, posterPattern) {
+                rowItems.map { fav ->
+                    fav.toMetaPreview().let {
+                        if (posterPattern.isNotBlank()) it.withCustomPosterUrl(posterPattern) else it
+                    }
+                }
+            }
+            PosterGridRow(
+                items = previews,
+                columns = columns,
+                modifier = libraryContentTransitionModifier()
+                    .padding(horizontal = 16.dp),
+                watchedKeys = watchedKeys,
+                fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
+                onPosterClick = { preview ->
+                    rowItems.firstOrNull { it.id == preview.id && it.type == preview.type }
+                        ?.let(onFavoriteClick)
+                },
+                onPosterLongClick = { preview ->
+                    rowItems.firstOrNull { it.id == preview.id && it.type == preview.type }
+                        ?.let(onFavoriteLongClick)
+                },
+            )
+        }
+    }
 }
 
 private fun LazyListScope.librarySections(

@@ -768,7 +768,10 @@ private fun MobileSettingsScreen(
                 SettingsPage.MediaServers -> mediaServersSettingsContent(
                     isTablet = false,
                     onServerClick = { onPageChange(SettingsPage.MediaServer) },
+                    onBackupTransferClick = { onPageChange(SettingsPage.BackupTransfer) },
                 )
+                SettingsPage.MariaDbSync -> mariaDbSettingsContent(isTablet = false)
+                SettingsPage.BackupTransfer -> backupTransferSettingsContent(isTablet = false)
                 SettingsPage.MediaServer -> mediaServerSettingsContent(
                     isTablet = false,
                     onBack = onNavigateBack,
@@ -1191,7 +1194,10 @@ private fun TabletSettingsScreen(
                     SettingsPage.MediaServers -> mediaServersSettingsContent(
                         isTablet = true,
                         onServerClick = { openInlinePage(SettingsPage.MediaServer) },
+                        onBackupTransferClick = { onPageChange(SettingsPage.BackupTransfer) },
                     )
+                    SettingsPage.MariaDbSync -> mariaDbSettingsContent(isTablet = true)
+                    SettingsPage.BackupTransfer -> backupTransferSettingsContent(isTablet = true)
                     SettingsPage.MediaServer -> mediaServerSettingsContent(
                         isTablet = true,
                         onBack = onNavigateBack,

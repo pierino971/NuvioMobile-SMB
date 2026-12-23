@@ -115,6 +115,8 @@ internal fun FoldControls(
     onLockToggle: () -> Unit,
     onPartyClick: (() -> Unit)?,
     partyActive: Boolean,
+    onCastClick: (() -> Unit)? = null,
+    castActive: Boolean = false,
     onNextEpisodeClick: (() -> Unit)?,
     onTogglePlayback: () -> Unit,
     onSeekBack: () -> Unit,

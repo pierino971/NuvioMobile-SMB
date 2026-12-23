@@ -203,6 +203,13 @@ internal fun settingsSearchEntries(
         category = accountCategory,
     )
     addPage(
+        page = SettingsPage.BackupTransfer,
+        key = "backup-transfer",
+        title = pageTitles.getValue(SettingsPage.BackupTransfer),
+        description = stringResource(Res.string.compose_settings_root_backup_transfer_description),
+        category = accountCategory,
+    )
+    addPage(
         page = SettingsPage.TraktAuthentication,
         key = "tracking",
         title = trackingPage,
@@ -358,6 +365,16 @@ internal fun settingsSearchEntries(
         title = stringResource(Res.string.settings_account_sign_out),
         pageLabel = accountPage,
         section = accountPage,
+        category = accountCategory,
+    )
+    val mariaDbPage = stringResource(Res.string.compose_settings_page_mariadb)
+    addRow(
+        page = SettingsPage.MariaDbSync,
+        key = "mariadb-sync",
+        title = mariaDbPage,
+        description = stringResource(Res.string.compose_settings_root_mariadb_description),
+        pageLabel = mariaDbPage,
+        section = mariaDbPage,
         category = accountCategory,
     )
     if (accountDeletionEnabled) {

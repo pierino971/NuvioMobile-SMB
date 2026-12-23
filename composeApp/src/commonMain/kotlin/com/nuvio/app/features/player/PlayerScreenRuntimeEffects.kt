@@ -447,7 +447,9 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
     DisposableEffect(activeSourceUrl) {
         val effectSourceUrl = activeSourceUrl
         onDispose {
-            ServerPlayback.stop(effectSourceUrl)
+            if (!com.nuvio.app.features.cast.CastSessionManager.ownsPlaybackSource(effectSourceUrl)) {
+                ServerPlayback.stop(effectSourceUrl)
+            }
             // Only the session that still plays this URL is closed; a newer one keeps playing.
             UsenetPlayback.release(effectSourceUrl)
         }
@@ -479,7 +481,9 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
                 PlayerLaunchStore.markExited(launchId)
             }
             playerController?.clearNowPlayingInfo()
-            P2pStreamingEngine.shutdown()
+            if (!com.nuvio.app.features.cast.CastSessionManager.isCastingActive) {
+                P2pStreamingEngine.shutdown()
+            }
             cancelNextEpisodePreload()
             PlayerStreamsRepository.clearAll()
         }

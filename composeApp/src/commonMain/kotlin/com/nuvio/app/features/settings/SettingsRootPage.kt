@@ -27,6 +27,20 @@ internal fun LazyListScope.settingsRootContent(
                             isTablet = isTablet,
                             onPageClick = onPageClick,
                         )
+                        SettingsGroupDivider(isTablet = isTablet)
+                        SettingsPageRow(
+                            page = SettingsPage.MariaDbSync,
+                            description = Res.string.compose_settings_root_mariadb_description,
+                            isTablet = isTablet,
+                            onPageClick = onPageClick,
+                        )
+                        SettingsGroupDivider(isTablet = isTablet)
+                        SettingsPageRow(
+                            page = SettingsPage.BackupTransfer,
+                            description = Res.string.compose_settings_root_backup_transfer_description,
+                            isTablet = isTablet,
+                            onPageClick = onPageClick,
+                        )
                         if (onSwitchProfileClick != null) {
                             SettingsGroupDivider(isTablet = isTablet)
                             SettingsNavigationRow(
