@@ -73,6 +73,8 @@ actual object PlayerSettingsStorage {
     private const val decoderPriorityKey = "decoder_priority"
     private const val mapDV7ToHevcKey = "map_dv7_to_hevc"
     private const val tunnelingEnabledKey = "tunneling_enabled"
+    private const val hdmiPassthroughEnabledKey = "hdmi_passthrough_enabled"
+    private const val autoFrameRateEnabledKey = "auto_frame_rate_enabled"
     private const val exoNativeMemoryEnabledKey = "exo_native_memory_enabled"
     private const val vodCacheEnabledKey = "vod_cache_enabled"
     private const val vodCacheSizeModeKey = "vod_cache_size_mode"
@@ -179,6 +181,8 @@ actual object PlayerSettingsStorage {
         decoderPriorityKey,
         mapDV7ToHevcKey,
         tunnelingEnabledKey,
+        hdmiPassthroughEnabledKey,
+        autoFrameRateEnabledKey,
         streamAutoPlayModeKey,
         streamAutoPlaySourceKey,
         streamAutoPlaySelectedAddonsKey,
@@ -751,6 +755,18 @@ actual object PlayerSettingsStorage {
 
     actual fun saveRememberAudioDelayPerDevice(enabled: Boolean) {
         NSUserDefaults.standardUserDefaults.setBool(enabled, forKey = ProfileScopedKey.of(rememberAudioDelayPerDeviceKey))
+    }
+
+    actual fun loadHdmiPassthroughEnabled(): Boolean? = loadBoolean(hdmiPassthroughEnabledKey)
+
+    actual fun saveHdmiPassthroughEnabled(enabled: Boolean) {
+        saveBoolean(hdmiPassthroughEnabledKey, enabled)
+    }
+
+    actual fun loadAutoFrameRateEnabled(): Boolean? = loadBoolean(autoFrameRateEnabledKey)
+
+    actual fun saveAutoFrameRateEnabled(enabled: Boolean) {
+        saveBoolean(autoFrameRateEnabledKey, enabled)
     }
 
     actual fun loadPersistAudioAmplification(): Boolean? {
@@ -1397,6 +1413,8 @@ actual object PlayerSettingsStorage {
         loadDecoderPriority()?.let { put(decoderPriorityKey, encodeSyncInt(it)) }
         loadMapDV7ToHevc()?.let { put(mapDV7ToHevcKey, encodeSyncBoolean(it)) }
         loadTunnelingEnabled()?.let { put(tunnelingEnabledKey, encodeSyncBoolean(it)) }
+        loadHdmiPassthroughEnabled()?.let { put(hdmiPassthroughEnabledKey, encodeSyncBoolean(it)) }
+        loadAutoFrameRateEnabled()?.let { put(autoFrameRateEnabledKey, encodeSyncBoolean(it)) }
         loadStreamAutoPlayMode()?.let { put(streamAutoPlayModeKey, encodeSyncString(it)) }
         loadStreamAutoPlaySource()?.let { put(streamAutoPlaySourceKey, encodeSyncString(it)) }
         loadStreamAutoPlaySelectedAddons()?.let { put(streamAutoPlaySelectedAddonsKey, encodeSyncStringSet(it)) }
@@ -1497,6 +1515,8 @@ actual object PlayerSettingsStorage {
         payload.decodeSyncInt(decoderPriorityKey)?.let(::saveDecoderPriority)
         payload.decodeSyncBoolean(mapDV7ToHevcKey)?.let(::saveMapDV7ToHevc)
         payload.decodeSyncBoolean(tunnelingEnabledKey)?.let(::saveTunnelingEnabled)
+        payload.decodeSyncBoolean(hdmiPassthroughEnabledKey)?.let(::saveHdmiPassthroughEnabled)
+        payload.decodeSyncBoolean(autoFrameRateEnabledKey)?.let(::saveAutoFrameRateEnabled)
         payload.decodeSyncString(streamAutoPlayModeKey)?.let(::saveStreamAutoPlayMode)
         payload.decodeSyncString(streamAutoPlaySourceKey)?.let(::saveStreamAutoPlaySource)
         payload.decodeSyncStringSet(streamAutoPlaySelectedAddonsKey)?.let(::saveStreamAutoPlaySelectedAddons)

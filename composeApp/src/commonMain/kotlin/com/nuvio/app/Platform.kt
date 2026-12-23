@@ -9,3 +9,9 @@ expect fun getPlatform(): Platform
 internal expect val isIos: Boolean
 
 internal expect val supportsPosterNavigationMotion: Boolean
+
+internal expect val supportsBackdropBlur: Boolean
+
+internal expect val isLowRamDevice: Boolean
+
+internal expect val isAndroidTv: Boolean

@@ -1,9 +1,15 @@
 package com.nuvio.app
 
+import android.app.ActivityManager
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.BitmapFactory
+import androidx.lifecycle.lifecycleScope
 import com.nuvio.app.features.audiosync.AudioSyncFallback
 import com.nuvio.app.features.autosync.AutoSyncPreferencesAndroid
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import android.os.Bundle
 import androidx.activity.compose.setContent
 
@@ -50,6 +56,9 @@ import com.nuvio.app.features.profiles.ProfileStorage
 import com.nuvio.app.features.details.SeasonViewModeStorage
 import com.nuvio.app.features.search.DiscoverSelectionStorage
 import com.nuvio.app.features.search.SearchHistoryStorage
+import com.nuvio.app.features.settings.AppBrandingLogoMode
+import com.nuvio.app.features.settings.AppBrandingRepository
+import com.nuvio.app.features.settings.AppBrandingStorage
 import com.nuvio.app.features.settings.SentrySettingsStorage
 import com.nuvio.app.features.settings.AppIconOption
 import com.nuvio.app.features.settings.AppIconPlatform
@@ -94,7 +103,10 @@ open class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
         applyEdgeToEdge()
+        AndroidPlatformCapabilities.initialize(applicationContext)
         ThemeSettingsStorage.initialize(applicationContext)
+        AppBrandingStorage.initialize(applicationContext)
+        AppBrandingRepository.ensureLoaded()
         AppIconPlatform.initialize(applicationContext)
         SentrySettingsStorage.initialize(applicationContext)
         SentryInitializer.start(application)
@@ -163,6 +175,9 @@ open class MainActivity : AppCompatActivity() {
         PlatformLocalAccountDataCleaner.initialize(applicationContext)
         EpisodeReleaseNotificationPlatform.initialize(applicationContext)
         EpisodeReleaseNotificationPlatform.bindActivity(this)
+        com.nuvio.app.features.backup.BackupFilePlatform.bindActivity(this)
+        AppBrandingStorage.bindActivity(this)
+        observeBrandingTaskDescription()
         handleIncomingAppIntent(intent)
 
         var loadingAnimation = false
@@ -202,6 +217,8 @@ open class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        AppBrandingStorage.unbindActivity(this)
+        com.nuvio.app.features.backup.BackupFilePlatform.unbindActivity(this)
         EpisodeReleaseNotificationPlatform.unbindActivity(this)
         val receiver = pipRemoteActionReceiver
         if (receiver != null) {
@@ -220,6 +237,37 @@ open class MainActivity : AppCompatActivity() {
             return
         }
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    }
+
+    private fun observeBrandingTaskDescription() {
+        lifecycleScope.launch {
+            AppBrandingRepository.state.collect { branding ->
+                val label = branding.effectiveAppName
+                val customLogoPath = branding.customLogoPath
+                val useCustomIcon = !customLogoPath.isNullOrBlank() &&
+                    (branding.logoMode == AppBrandingLogoMode.AUTO || branding.logoMode == AppBrandingLogoMode.CUSTOM_IMAGE)
+                val bitmap = if (useCustomIcon && customLogoPath != null) {
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            AppBrandingStorage.readCustomLogoBytes(customLogoPath)?.let { bytes ->
+                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                            }
+                        }.getOrNull()
+                    }
+                } else {
+                    null
+                }
+                runCatching {
+                    @Suppress("DEPRECATION")
+                    val desc = if (bitmap != null) {
+                        ActivityManager.TaskDescription(label, bitmap)
+                    } else {
+                        ActivityManager.TaskDescription(label)
+                    }
+                    setTaskDescription(desc)
+                }
+            }
+        }
     }
 
     private fun handleIncomingAppIntent(intent: Intent?) {

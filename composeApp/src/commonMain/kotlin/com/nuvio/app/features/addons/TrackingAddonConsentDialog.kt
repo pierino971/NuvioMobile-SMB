@@ -1,4 +1,5 @@
 package com.nuvio.app.features.addons
+import com.nuvio.app.features.settings.brandedStringResource
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
@@ -47,7 +48,7 @@ internal fun TrackingAddonConsentDialog(
         title = stringResource(Res.string.addons_tracking_consent_title),
     ) {
         Text(
-            text = stringResource(Res.string.addons_tracking_consent_body, manifest.name),
+            text = brandedStringResource(Res.string.addons_tracking_consent_body, manifest.name),
             style = MaterialTheme.typography.bodyMedium,
             color = tokens.colors.textSecondary,
             modifier = Modifier

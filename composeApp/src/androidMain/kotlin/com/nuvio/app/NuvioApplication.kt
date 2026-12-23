@@ -1,22 +1,32 @@
 package com.nuvio.app
 
 import android.app.Application
+import android.content.ComponentCallbacks2
+import android.content.Context
 import android.os.Build
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.gif.AnimatedImageDecoder
 import coil3.gif.GifDecoder
+import coil3.memory.MemoryCache
 import coil3.network.cachecontrol.CacheControlCacheStrategy
 import coil3.network.ktor3.KtorNetworkFetcherFactory
 import coil3.request.CachePolicy
 import coil3.request.crossfade
+import coil3.size.Precision
 import coil3.svg.SvgDecoder
+import com.nuvio.app.core.diagnostics.AppDiagnostics
+import com.nuvio.app.core.diagnostics.AppDiagnosticsPlatform
 import com.nuvio.app.core.network.NetworkErrorInterceptor
 import com.nuvio.app.core.poster.CustomPosterFallbackInterceptor
+import com.nuvio.app.features.details.MetaDetailsRepository
+import com.nuvio.app.features.home.HomeHeroMetaRepository
 import com.nuvio.app.features.servers.plex.PlexArtworkInterceptor
 import com.nuvio.app.features.servers.silo.SiloArtworkInterceptor
+import com.nuvio.app.features.settings.clearCustomBrandLogoCache
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
+import okhttp3.Dispatcher
 
 /**
  * Custom Application class that implements [SingletonImageLoader.Factory] to guarantee
@@ -26,11 +36,56 @@ import io.ktor.client.engine.okhttp.OkHttp
  */
 class NuvioApplication : Application(), SingletonImageLoader.Factory {
 
-    override fun newImageLoader(context: android.content.Context): ImageLoader {
+    override fun onCreate() {
+        super.onCreate()
+        AndroidPlatformCapabilities.initialize(this)
+        AppDiagnosticsPlatform.initialize(this)
+        AppDiagnostics.install()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        @Suppress("DEPRECATION")
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE) {
+            runCatching { SingletonImageLoader.get(this).memoryCache?.clear() }
+            runCatching { MetaDetailsRepository.clearMemoryCache() }
+        }
+        @Suppress("DEPRECATION")
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+        ) {
+            runCatching { HomeHeroMetaRepository.clearMemoryCache() }
+            runCatching { clearCustomBrandLogoCache() }
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        runCatching { SingletonImageLoader.get(this).memoryCache?.clear() }
+        runCatching { MetaDetailsRepository.clearMemoryCache() }
+        runCatching { HomeHeroMetaRepository.clearMemoryCache() }
+        runCatching { clearCustomBrandLogoCache() }
+    }
+
+    override fun newImageLoader(context: Context): ImageLoader {
+        AndroidPlatformCapabilities.initialize(context)
+        val isLowRamOrTv = AndroidPlatformCapabilities.isLowRamOrTv
+        val maxCacheBytes = computeCoilMemoryCacheBytes(isLowRamOrTv)
+        val coilDispatcher = Dispatcher().apply {
+            maxRequests = if (isLowRamOrTv) 8 else 32
+            maxRequestsPerHost = if (isLowRamOrTv) 4 else 8
+        }
         return ImageLoader.Builder(context)
             .crossfade(true)
+            .precision(Precision.INEXACT)
             .diskCachePolicy(CachePolicy.ENABLED)
             .memoryCachePolicy(CachePolicy.ENABLED)
+            .memoryCache {
+                MemoryCache.Builder()
+                    .maxSizeBytes(maxCacheBytes)
+                    .weakReferencesEnabled(!isLowRamOrTv)
+                    .build()
+            }
             .components {
                 add(CustomPosterFallbackInterceptor())
                 add(PlexArtworkInterceptor())
@@ -41,6 +96,9 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory {
                         httpClient = {
                             HttpClient(OkHttp) {
                                 engine {
+                                    config {
+                                        dispatcher(coilDispatcher)
+                                    }
                                     addInterceptor(NetworkErrorInterceptor())
                                 }
                             }
@@ -55,5 +113,14 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory {
                 }
             }
             .build()
+    }
+
+    private fun computeCoilMemoryCacheBytes(isLowRamOrTv: Boolean): Long {
+        val maxHeap = Runtime.getRuntime().maxMemory().coerceAtLeast(32L * 1024L * 1024L)
+        return if (isLowRamOrTv) {
+            minOf(16L * 1024L * 1024L, (maxHeap * 8L) / 100L).coerceAtLeast(8L * 1024L * 1024L)
+        } else {
+            minOf(48L * 1024L * 1024L, (maxHeap * 15L) / 100L).coerceAtLeast(16L * 1024L * 1024L)
+        }
     }
 }

@@ -214,12 +214,16 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
             resolvedAutoEngineState.value = resolveAutoPlaybackEngine(
                 playbackEngineSetting = playerSettingsUiState.androidPlaybackEngine,
                 videoId = activeVideoId,
-                streamFilename = activeTorrentFilename ?: activeStreamFilename,
+                streamFilename = activeTorrentFilename
+                    ?: activeSourceFilename
+                    ?: activeStreamFilename,
                 streamName = activeStreamTitle,
                 streamDescription = activeStreamSubtitle,
                 contentTitle = title,
                 genres = playerMeta?.genres.orEmpty(),
                 country = playerMeta?.country,
+                sourceUrl = activeSourceUrl,
+                autoSwitchPlaybackEngineOnError = playerSettingsUiState.autoSwitchPlaybackEngineOnError,
             )
         }
         val resolvedAutoEngine = resolvedAutoEngineState.value

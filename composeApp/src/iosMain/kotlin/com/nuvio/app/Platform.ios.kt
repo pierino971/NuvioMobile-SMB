@@ -11,3 +11,9 @@ actual fun getPlatform(): Platform = IOSPlatform()
 internal actual val isIos: Boolean = true
 
 internal actual val supportsPosterNavigationMotion: Boolean = false
+
+internal actual val supportsBackdropBlur: Boolean = true
+
+internal actual val isLowRamDevice: Boolean = false
+
+internal actual val isAndroidTv: Boolean = false

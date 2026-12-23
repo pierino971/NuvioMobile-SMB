@@ -138,7 +138,11 @@ internal class PlayerScreenRuntime(
     var activeStreamTitle by mutableStateOf(streamTitle)
     var activeStreamSubtitle by mutableStateOf(streamSubtitle)
     // behaviorHints filename (or URL basename) for the auto engine resolver's HDR/DV detection.
-    var activeStreamFilename by mutableStateOf(sourceFilenameFromUrl(sourceUrl))
+    var activeStreamFilename by mutableStateOf(
+        args.sourceFilename?.takeIf { it.isNotBlank() }
+            ?: torrentFilename?.takeIf { it.isNotBlank() }
+            ?: sourceFilenameFromUrl(sourceUrl),
+    )
     var activeProviderName by mutableStateOf(providerName)
     var activeProviderAddonId by mutableStateOf(providerAddonId)
     var activeStream by mutableStateOf(args.stream)

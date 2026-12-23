@@ -19,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -54,6 +55,7 @@ internal fun StreamInfoOverlay(
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
+                .focusProperties { canFocus = false }
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -94,10 +96,18 @@ internal fun StreamInfoOverlay(
                 }
             }
 
-            if (mediaInfo.videoCodec != null || mediaInfo.videoWidth != null || mediaInfo.videoFrameRate != null) {
+            if (
+                mediaInfo.videoCodec != null ||
+                mediaInfo.videoWidth != null ||
+                mediaInfo.videoFrameRate != null ||
+                mediaInfo.videoDecoderName != null ||
+                mediaInfo.displayRefreshRateHz != null ||
+                mediaInfo.droppedVideoFrames != null
+            ) {
                 StreamInfoSection(stringResource(Res.string.stream_info_section_video)) {
                     StreamInfoRow {
                         StreamInfoItem(stringResource(Res.string.stream_info_codec), mediaInfo.videoCodec)
+                        StreamInfoItem(stringResource(Res.string.stream_info_decoder), mediaInfo.videoDecoderName)
                         StreamInfoItem(
                             stringResource(Res.string.stream_info_resolution),
                             if (mediaInfo.videoWidth != null && mediaInfo.videoHeight != null) {
@@ -106,20 +116,30 @@ internal fun StreamInfoOverlay(
                         )
                         StreamInfoItem(
                             stringResource(Res.string.stream_info_frame_rate),
-                            mediaInfo.videoFrameRate?.let { "${formatDecimal(it.toDouble(), 3)} fps" },
+                            formatFrameRateVsDisplay(mediaInfo.videoFrameRate, mediaInfo.displayRefreshRateHz),
                         )
                         StreamInfoItem(
                             stringResource(Res.string.stream_info_bitrate),
                             mediaInfo.videoBitrate?.let(::formatBitrate),
                         )
+                        StreamInfoItem(
+                            stringResource(Res.string.stream_info_dropped_frames),
+                            mediaInfo.droppedVideoFrames?.toString(),
+                        )
                     }
                 }
             }
 
-            if (mediaInfo.audioCodec != null || mediaInfo.audioChannels != null || audioTrack?.language != null) {
+            if (
+                mediaInfo.audioCodec != null ||
+                mediaInfo.audioChannels != null ||
+                mediaInfo.audioDecoderName != null ||
+                audioTrack?.language != null
+            ) {
                 StreamInfoSection(stringResource(Res.string.stream_info_section_audio)) {
                     StreamInfoRow {
                         StreamInfoItem(stringResource(Res.string.stream_info_codec), mediaInfo.audioCodec)
+                        StreamInfoItem(stringResource(Res.string.stream_info_decoder), mediaInfo.audioDecoderName)
                         StreamInfoItem(
                             stringResource(Res.string.stream_info_channels),
                             mediaInfo.audioChannels?.let(::formatChannelLayout),
@@ -261,6 +281,20 @@ private fun formatChannelLayout(channels: Int): String =
         8 -> "7.1"
         else -> "${channels}ch"
     }
+
+private fun formatFrameRateVsDisplay(
+    videoFps: Float?,
+    displayRefreshRateHz: Float?,
+): String? {
+    val fpsPart = videoFps?.takeIf { it.isFinite() && it > 0f }?.let { "${formatDecimal(it.toDouble(), 3)} fps" }
+    val hzPart = displayRefreshRateHz?.takeIf { it.isFinite() && it > 0f }?.let { "${formatDecimal(it.toDouble(), 3)} Hz" }
+    return when {
+        fpsPart != null && hzPart != null -> "$fpsPart / $hzPart"
+        fpsPart != null -> fpsPart
+        hzPart != null -> hzPart
+        else -> null
+    }
+}
 
 private fun formatDecimal(value: Double, decimals: Int): String {
     var factor = 1.0

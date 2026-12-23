@@ -281,7 +281,7 @@ private fun TrackingDataSources(
     SettingsGroup(isTablet = isTablet) {
         TrackingPreferenceActionRow(
             title = stringResource(Res.string.trakt_library_source_title),
-            description = stringResource(Res.string.trakt_library_source_subtitle),
+            description = brandedStringResource(Res.string.trakt_library_source_subtitle),
             value = librarySourceModeLabel(effectiveLibrarySource),
             supportingMessage = libraryFallback,
             isTablet = isTablet,
@@ -358,7 +358,7 @@ private fun TrackingDataSources(
         TrackingDataPicker.LIBRARY -> TrackingAdaptivePicker(
             isTablet = isTablet,
             title = stringResource(Res.string.trakt_library_source_dialog_title),
-            subtitle = stringResource(Res.string.trakt_library_source_dialog_subtitle),
+            subtitle = brandedStringResource(Res.string.trakt_library_source_dialog_subtitle),
             selectedValue = effectiveLibrarySource,
             options = librarySourceOptions(traktConnected, simklConnected, mdblistConnected),
             onSelected = TrackingSettingsRepository::setLibrarySourceMode,
@@ -367,7 +367,7 @@ private fun TrackingDataSources(
         TrackingDataPicker.WATCH_PROGRESS -> TrackingAdaptivePicker(
             isTablet = isTablet,
             title = stringResource(Res.string.trakt_watch_progress_dialog_title),
-            subtitle = stringResource(Res.string.tracking_watch_progress_dialog_subtitle),
+            subtitle = brandedStringResource(Res.string.tracking_watch_progress_dialog_subtitle),
             selectedValue = effectiveProgressSource,
             options = watchProgressSourceOptions(traktConnected, simklConnected, mdblistConnected),
             onSelected = { source ->
@@ -549,8 +549,8 @@ private fun librarySourceOptions(
     return listOf(
         TrackingPickerOption(
             value = LibrarySourceMode.LOCAL,
-            title = stringResource(Res.string.trakt_library_source_nuvio),
-            description = stringResource(Res.string.settings_tracking_nuvio_library_description),
+            title = brandedStringResource(Res.string.trakt_library_source_nuvio),
+            description = brandedStringResource(Res.string.settings_tracking_nuvio_library_description),
         ),
         TrackingPickerOption(
             value = LibrarySourceMode.TRAKT,
@@ -587,8 +587,8 @@ private fun watchProgressSourceOptions(
     return listOf(
         TrackingPickerOption(
             value = WatchProgressSource.NUVIO_SYNC,
-            title = stringResource(Res.string.trakt_watch_progress_source_nuvio),
-            description = stringResource(Res.string.settings_tracking_nuvio_progress_description),
+            title = brandedStringResource(Res.string.trakt_watch_progress_source_nuvio),
+            description = brandedStringResource(Res.string.settings_tracking_nuvio_progress_description),
         ),
         TrackingPickerOption(
             value = WatchProgressSource.TRAKT,
@@ -707,7 +707,7 @@ private fun trackingUnavailableReason(
 @Composable
 private fun librarySourceModeLabel(source: LibrarySourceMode): String = when (source) {
     LibrarySourceMode.TRAKT -> stringResource(Res.string.trakt_library_source_trakt)
-    LibrarySourceMode.LOCAL -> stringResource(Res.string.trakt_library_source_nuvio)
+    LibrarySourceMode.LOCAL -> brandedStringResource(Res.string.trakt_library_source_nuvio)
     LibrarySourceMode.SIMKL -> stringResource(Res.string.tracking_source_simkl)
     LibrarySourceMode.MDBLIST -> stringResource(Res.string.tracking_source_mdblist)
 }
@@ -715,7 +715,7 @@ private fun librarySourceModeLabel(source: LibrarySourceMode): String = when (so
 @Composable
 private fun watchProgressSourceLabel(source: WatchProgressSource): String = when (source) {
     WatchProgressSource.TRAKT -> stringResource(Res.string.trakt_watch_progress_source_trakt)
-    WatchProgressSource.NUVIO_SYNC -> stringResource(Res.string.trakt_watch_progress_source_nuvio)
+    WatchProgressSource.NUVIO_SYNC -> brandedStringResource(Res.string.trakt_watch_progress_source_nuvio)
     WatchProgressSource.SIMKL -> stringResource(Res.string.tracking_source_simkl)
     WatchProgressSource.MDBLIST -> stringResource(Res.string.tracking_source_mdblist)
 }

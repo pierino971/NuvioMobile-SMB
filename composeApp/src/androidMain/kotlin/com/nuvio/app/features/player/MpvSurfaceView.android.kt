@@ -1,14 +1,12 @@
 package com.nuvio.app.features.player
 
 import android.content.Context
-import android.graphics.SurfaceTexture
 import android.os.Build
 import android.util.Log
 import android.view.Surface
 import android.view.SurfaceControl
 import android.view.SurfaceHolder
 import android.view.SurfaceView
-import android.view.TextureView
 import android.widget.FrameLayout
 import androidx.annotation.RequiresApi
 import `is`.xyz.mpv.MPV
@@ -18,8 +16,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.launch
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+
+private const val LEGACY_SURFACE_DETACH_TIMEOUT_MS = 2_000L
 
 internal abstract class MpvSurfaceView(context: Context, private val vo: String) : FrameLayout(context) {
     private val mpvInstance = lazy { MPV(context) }
@@ -30,8 +32,13 @@ internal abstract class MpvSurfaceView(context: Context, private val vo: String)
     private val mpvScope = CoroutineScope(SupervisorJob() + mpvDispatcher)
     protected val surfaceReady = CompletableDeferred<Unit>()
     protected val released = AtomicBoolean(false)
+    private val destroyDetachLatch = CountDownLatch(1)
+    @Volatile
     private var destroyJob: Job? = null
     private var surfaceAttached = false
+    @Volatile
+    internal var attachedSurface: Surface? = null
+        private set
 
     protected abstract fun initOptions()
     protected abstract fun observeProperties()
@@ -45,7 +52,7 @@ internal abstract class MpvSurfaceView(context: Context, private val vo: String)
         // Keep libmpv alive after an end-file error so UA fallback and manual retries can loadfile.
         mpv.setOptionString("idle", "yes")
         observeProperties()
-        addView(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) createSurfaceView() else createTextureView())
+        addView(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) createSurfaceView() else createLegacySurfaceView())
     }
 
     protected fun executeMpv(block: () -> Unit) {
@@ -56,6 +63,7 @@ internal abstract class MpvSurfaceView(context: Context, private val vo: String)
     }
 
     private fun attach(surface: Surface) = executeMpv {
+        attachedSurface = surface
         mpv.attachSurface(surface)
         surfaceAttached = true
         mpv.setOptionString("force-window", "yes")
@@ -72,7 +80,36 @@ internal abstract class MpvSurfaceView(context: Context, private val vo: String)
         job.invokeOnCompletion { releaseSurface() }
     }
 
+    /**
+     * Synchronously waits for [detachSurface] on [mpvDispatcher] to finish before
+     * `SurfaceHolder.Callback.surfaceDestroyed` returns on API < 29. Otherwise Android destroys
+     * `holder.surface` immediately while libmpv's EGL/ANativeWindow thread is still rendering to
+     * it, causing a native SIGSEGV.
+     */
+    private fun detachSynchronously() {
+        val latch = if (released.get()) {
+            destroyDetachLatch
+        } else {
+            CountDownLatch(1).also { localLatch ->
+                val job = runCatching {
+                    mpvScope.launch { detachSurface() }
+                }.getOrElse { error ->
+                    logFailure(error)
+                    return
+                }
+                job.invokeOnCompletion { localLatch.countDown() }
+            }
+        }
+        val completed = runCatching {
+            latch.await(LEGACY_SURFACE_DETACH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        }.getOrDefault(false)
+        if (!completed) {
+            Log.w("MpvSurfaceView", "Timed out waiting ${LEGACY_SURFACE_DETACH_TIMEOUT_MS}ms for libmpv surface detach")
+        }
+    }
+
     private fun detachSurface() {
+        attachedSurface = null
         if (!surfaceAttached) return
         surfaceAttached = false
         runCatching {
@@ -88,14 +125,27 @@ internal abstract class MpvSurfaceView(context: Context, private val vo: String)
     fun releaseMpv() {
         if (!released.compareAndSet(false, true)) return
         surfaceReady.cancel()
-        destroyJob = mpvScope.launch {
-            try {
-                detachSurface()
-                if (mpvInstance.isInitialized()) runCatching { mpv.close() }.onFailure(::logFailure)
-            } finally {
-                mpvDispatcher.close()
+        val job = runCatching {
+            mpvScope.launch {
+                try {
+                    try {
+                        detachSurface()
+                    } finally {
+                        destroyDetachLatch.countDown()
+                    }
+                    if (mpvInstance.isInitialized()) runCatching { mpv.close() }.onFailure(::logFailure)
+                } finally {
+                    destroyDetachLatch.countDown()
+                    mpvDispatcher.close()
+                }
             }
+        }.getOrElse { error ->
+            destroyDetachLatch.countDown()
+            logFailure(error)
+            return
         }
+        destroyJob = job
+        job.invokeOnCompletion { destroyDetachLatch.countDown() }
     }
 
     @RequiresApi(Build.VERSION_CODES.Q)
@@ -135,31 +185,20 @@ internal abstract class MpvSurfaceView(context: Context, private val vo: String)
         })
     }
 
-    private fun createTextureView() = TextureView(context).apply {
-        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-            private lateinit var output: Surface
+    private fun createLegacySurfaceView() = SurfaceView(context).apply {
+        holder.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) {
+                attach(holder.surface)
+            }
 
-            override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
-                output = Surface(texture)
-                attach(output)
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
                 resize(width, height)
             }
 
-            override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {
-                resize(width, height)
+            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                detachSynchronously()
             }
-
-            override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
-                val oldOutput = output
-                detach {
-                    oldOutput.release()
-                    texture.release()
-                }
-                return false
-            }
-
-            override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = Unit
-        }
+        })
     }
 
     private fun logFailure(error: Throwable) {

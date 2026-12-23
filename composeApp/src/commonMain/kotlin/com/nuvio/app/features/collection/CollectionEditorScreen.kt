@@ -1,4 +1,5 @@
 package com.nuvio.app.features.collection
+import com.nuvio.app.features.settings.brandedStringResource
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -1113,7 +1114,7 @@ private fun TmdbSourcePickerScreen(
                             value = state.tmdbTitleInput,
                             onValueChange = { CollectionEditorRepository.setTmdbTitleInput(it) },
                             placeholder = tmdbTitlePlaceholder(state.tmdbBuilderMode),
-                            helper = stringResource(Res.string.collections_editor_tmdb_title_helper),
+                            helper = brandedStringResource(Res.string.collections_editor_tmdb_title_helper),
                         )
                         if (state.tmdbSearchError != null) {
                             Text(
@@ -1675,7 +1676,7 @@ private fun TraktSourcePickerScreen(
                             value = state.traktTitleInput,
                             onValueChange = { CollectionEditorRepository.setTraktTitleInput(it) },
                             placeholder = stringResource(Res.string.collections_editor_trakt_title_placeholder),
-                            helper = stringResource(Res.string.collections_editor_tmdb_title_helper),
+                            helper = brandedStringResource(Res.string.collections_editor_tmdb_title_helper),
                         )
                         if (state.traktSearchError != null) {
                             Text(

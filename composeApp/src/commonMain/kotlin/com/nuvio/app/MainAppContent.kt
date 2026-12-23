@@ -2175,6 +2175,33 @@ internal fun MainAppContent(
                 onPendingChange = { pendingTrackingRemoval = it },
             )
 
+            if (ownsAppRuntime) {
+                val unseenCrash by com.nuvio.app.core.diagnostics.AppDiagnostics.unseenCrashReport.collectAsStateWithLifecycle()
+                var showCrashDiagnosticsDialog by remember { mutableStateOf(false) }
+                LaunchedEffect(Unit) {
+                    com.nuvio.app.core.diagnostics.AppDiagnostics.refreshFromDisk()
+                }
+                NuvioStatusModal(
+                    title = stringResource(Res.string.diagnostics_crash_banner_title),
+                    message = com.nuvio.app.features.settings.brandedStringResource(Res.string.diagnostics_crash_banner_message),
+                    isVisible = unseenCrash != null && !showCrashDiagnosticsDialog && initialHomeReady,
+                    confirmText = stringResource(Res.string.diagnostics_view_details),
+                    dismissText = stringResource(Res.string.diagnostics_dismiss),
+                    onConfirm = {
+                        com.nuvio.app.core.diagnostics.AppDiagnostics.dismissUnseenCrash()
+                        showCrashDiagnosticsDialog = true
+                    },
+                    onDismiss = {
+                        com.nuvio.app.core.diagnostics.AppDiagnostics.dismissUnseenCrash()
+                    },
+                )
+                if (showCrashDiagnosticsDialog) {
+                    com.nuvio.app.features.settings.DiagnosticsLogDialog(
+                        onDismiss = { showCrashDiagnosticsDialog = false },
+                    )
+                }
+            }
+
             NuvioStatusModal(
                 title = stringResource(Res.string.app_exit_title),
                 message = stringResource(Res.string.app_exit_message),

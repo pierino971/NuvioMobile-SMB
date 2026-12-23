@@ -23,6 +23,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import androidx.lifecycle.compose.rememberLifecycleOwner
+import com.nuvio.app.isLowRamDevice
 import com.nuvio.app.core.ui.LocalScreenActive
 
 @Composable
@@ -43,8 +44,16 @@ internal fun RootTabHost(
     key(profileId) {
         val tabStateHolder = rememberSaveableStateHolder()
         val visitedTabs = remember { mutableSetOf<AppScreenTab>() }
-        val displayedTabs = remember(selectedTab) { (visitedTabs + selectedTab).toList() }
-        SideEffect { visitedTabs += selectedTab }
+        val displayedTabs = if (isLowRamDevice) {
+            listOf(selectedTab)
+        } else {
+            remember(selectedTab) { (visitedTabs + selectedTab).toList() }
+        }
+        SideEffect {
+            if (!isLowRamDevice) {
+                visitedTabs += selectedTab
+            }
+        }
 
         Layout(
             modifier = modifier.fillMaxSize(),

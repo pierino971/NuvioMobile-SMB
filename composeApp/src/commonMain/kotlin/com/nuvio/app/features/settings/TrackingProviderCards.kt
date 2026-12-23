@@ -701,7 +701,7 @@ private fun TrackingDisconnectDialog(
         Text(
             text = when (brand) {
                 TrackingBrand.TRAKT ->
-                    stringResource(Res.string.settings_trakt_disconnect_description)
+                    brandedStringResource(Res.string.settings_trakt_disconnect_description)
                 TrackingBrand.SIMKL ->
                     stringResource(Res.string.settings_simkl_disconnect_description)
                 TrackingBrand.MDBLIST -> stringResource(Res.string.settings_mdblist_disconnect_description)

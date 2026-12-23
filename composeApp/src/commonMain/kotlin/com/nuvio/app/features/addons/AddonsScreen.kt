@@ -1,4 +1,5 @@
 package com.nuvio.app.features.addons
+import com.nuvio.app.features.settings.brandedStringResource
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -453,7 +454,7 @@ private fun AddAddonCard(
         if (usePersonalMediaCopy) {
             Spacer(modifier = Modifier.height(14.dp))
             Text(
-                text = stringResource(Res.string.addons_appstore_add_description),
+                text = brandedStringResource(Res.string.addons_appstore_add_description),
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

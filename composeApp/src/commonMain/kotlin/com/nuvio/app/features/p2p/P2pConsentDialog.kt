@@ -1,4 +1,5 @@
 package com.nuvio.app.features.p2p
+import com.nuvio.app.features.settings.brandedStringResource
 
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
@@ -30,7 +31,7 @@ fun P2pConsentDialog(
         title = stringResource(Res.string.p2p_consent_title),
     ) {
         Text(
-            text = stringResource(Res.string.p2p_consent_body),
+            text = brandedStringResource(Res.string.p2p_consent_body),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.nuvio.colors.textSecondary,
             modifier = Modifier

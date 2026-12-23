@@ -60,7 +60,7 @@ internal fun LazyListScope.aboutSettingsContent(
                 }
                 SettingsNavigationRow(
                     title = stringResource(Res.string.compose_settings_page_privacy_policy),
-                    description = stringResource(Res.string.compose_settings_root_privacy_policy_description),
+                    description = brandedStringResource(Res.string.compose_settings_root_privacy_policy_description),
                     icon = Icons.Rounded.Policy,
                     isTablet = isTablet,
                     onClick = { uriHandler.openUri(PRIVACY_POLICY_URL) },

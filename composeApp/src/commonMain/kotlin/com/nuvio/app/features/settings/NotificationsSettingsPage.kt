@@ -46,7 +46,7 @@ internal fun LazyListScope.notificationsSettingsContent(
 
 @Composable
 private fun NotificationWarnings(uiState: EpisodeReleaseNotificationsUiState) {
-    val permissionWarning = stringResource(Res.string.settings_notifications_permission_disabled)
+    val permissionWarning = brandedStringResource(Res.string.settings_notifications_permission_disabled)
     val warnings = listOfNotNull(
         uiState.errorMessage,
         permissionWarning.takeUnless { uiState.permissionGranted },

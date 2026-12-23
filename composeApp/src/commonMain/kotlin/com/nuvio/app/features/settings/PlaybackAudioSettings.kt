@@ -19,6 +19,7 @@ import com.nuvio.app.features.player.IosAudioOutputMode
 import com.nuvio.app.features.player.NightMode
 import com.nuvio.app.features.player.PlayerSettingsRepository
 import com.nuvio.app.features.player.effectiveDownmixEnabled
+import com.nuvio.app.features.player.isDownmixAvailable
 import com.nuvio.app.features.player.languageLabelForCode
 import com.nuvio.app.isIos
 import nuvio.composeapp.generated.resources.*
@@ -63,6 +64,16 @@ internal fun PlaybackAudioSettings(
                 )
                 if (!isIos) {
                     SettingsGroupDivider(isTablet = isTablet)
+                    SettingsSwitchRow(
+                        title = stringResource(Res.string.settings_playback_hdmi_passthrough),
+                        description = stringResource(Res.string.settings_playback_hdmi_passthrough_description),
+                        checked = settings.hdmiPassthroughEnabled,
+                        enabled = !settings.externalPlayerEnabled &&
+                            settings.androidPlaybackEngine != AndroidPlaybackEngine.Libmpv,
+                        isTablet = isTablet,
+                        onCheckedChange = PlayerSettingsRepository::setHdmiPassthroughEnabled,
+                    )
+                    SettingsGroupDivider(isTablet = isTablet)
                     // The night mode processor sits in ExoPlayer's audio sink.
                     SettingsNavigationRow(
                         title = stringResource(Res.string.settings_playback_night_mode),
@@ -96,7 +107,7 @@ internal fun PlaybackAudioSettings(
             // The downmix runs in the app's FFmpeg decoder, which ExoPlayer only prefers with that decoder priority.
             val downmixAvailable = !settings.externalPlayerEnabled &&
                 settings.androidPlaybackEngine != AndroidPlaybackEngine.Libmpv &&
-                settings.decoderPriority == 2
+                settings.isDownmixAvailable
             SettingsSection(
                 title = stringResource(Res.string.settings_playback_downmix_section),
                 isTablet = isTablet,
