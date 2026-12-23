@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -22,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -59,8 +61,14 @@ internal actual fun FloatingNavigationBar(
     contentPadding: PaddingValues,
     compactSize: Boolean,
     glowEnabled: Boolean,
+    isTopBar: Boolean,
 ) {
     if (items.isEmpty()) return
+    DisposableEffect(isTopBar) {
+        onDispose {
+            if (isTopBar) TopBarFocus.hasFocus = false
+        }
+    }
     val showGlow = !floatingNavigationGlowSupported || glowEnabled
     val glowStrength by animateFloatAsState(
         targetValue = if (showGlow) 1f else 0f,
@@ -109,7 +117,14 @@ internal actual fun FloatingNavigationBar(
         modifier = modifier
             .fillMaxWidth()
             .padding(contentPadding)
-            .padding(horizontal = horizontalPadding),
+            .padding(horizontal = horizontalPadding)
+            .then(
+                if (isTopBar) {
+                    Modifier.onFocusChanged { TopBarFocus.hasFocus = it.hasFocus }
+                } else {
+                    Modifier
+                },
+            ),
         contentAlignment = Alignment.BottomCenter,
     ) {
         Box(
@@ -196,7 +211,7 @@ internal actual fun FloatingNavigationBar(
                                 )
                             }
                         }
-                        JellyTabTargets(items, labelHeight, labelFraction, motion, compactSize, Modifier.matchParentSize())
+                        JellyTabTargets(items, labelHeight, labelFraction, motion, compactSize, Modifier.matchParentSize(), isTopBar = isTopBar)
                     }
                 }
             }

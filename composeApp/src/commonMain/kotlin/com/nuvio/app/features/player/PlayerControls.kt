@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.Stop
 import com.nuvio.app.core.ui.NuvioLoadingIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -45,13 +46,18 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -78,7 +84,9 @@ import com.nuvio.app.core.ui.themePalette
 import com.nuvio.app.core.ui.accentBrush
 import com.nuvio.app.core.ui.appIconPainter
 import com.nuvio.app.core.ui.gradientMask
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.core.ui.nuvioTypeScale
+import com.nuvio.app.core.ui.rememberIsTvOrKeyboardInput
 import com.nuvio.app.features.streams.StreamBadge
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
@@ -189,6 +197,15 @@ internal fun PlayerControlsShell(
     }
     val density = LocalDensity.current
     var timelineHeight by remember { mutableStateOf(0.dp) }
+    val playPauseFocusRequester = remember { FocusRequester() }
+    val stopFocusRequester = remember { FocusRequester() }
+    val isTvOrKeyboard = rememberIsTvOrKeyboardInput()
+    LaunchedEffect(showPlaybackControls, isTvOrKeyboard) {
+        if (showPlaybackControls && isTvOrKeyboard) {
+            withFrameNanos { }
+            runCatching { playPauseFocusRequester.requestFocus() }
+        }
+    }
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val centerControlHeight = metrics.playIconSize + maxOf(metrics.playButtonPadding, metrics.sideButtonPadding) * 2
         val centerBottomPadding = if (useLegacyLayout) metrics.centerLift else maxOf(
@@ -294,6 +311,8 @@ internal fun PlayerControlsShell(
                     CenterControls(
                         snapshot = playbackSnapshot,
                         metrics = metrics,
+                        playPauseFocusRequester = playPauseFocusRequester,
+                        stopFocusRequester = stopFocusRequester,
                         onSeekBack = {
                             if (!useLegacyLayout) onInteraction()
                             onSeekBack()
@@ -330,6 +349,8 @@ internal fun PlayerControlsShell(
                     onEpisodesClick = onEpisodesClick,
                     chapters = chapters,
                     onChaptersClick = onChaptersClick,
+                    onStopClick = onBack,
+                    stopFocusRequester = stopFocusRequester,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
@@ -388,6 +409,8 @@ internal fun PlayerControlsShell(
                         onOpenInExternalPlayer = onOpenInExternalPlayer,
                         onStreamInfoClick = onStreamInfoClick,
                         onSubmitIntroClick = onSubmitIntroClick,
+                        onStopClick = onBack,
+                        stopFocusRequester = stopFocusRequester,
                         onInteraction = onInteraction,
                     )
                 }
@@ -583,6 +606,7 @@ internal fun PlayerHeaderIconButton(
             .size(buttonSize)
             .clip(CircleShape)
             .background(Color.Black.copy(alpha = 0.35f))
+            .nuvioFocusBorder(CircleShape, borderWidth = 2.dp)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -603,6 +627,8 @@ private fun CenterControls(
     onSeekForward: () -> Unit,
     onTogglePlayback: () -> Unit,
     modifier: Modifier = Modifier,
+    playPauseFocusRequester: FocusRequester? = null,
+    stopFocusRequester: FocusRequester? = null,
 ) {
     Row(
         modifier = modifier,
@@ -620,6 +646,8 @@ private fun CenterControls(
             isBuffering = snapshot.isLoading,
             metrics = metrics,
             onClick = onTogglePlayback,
+            focusRequester = playPauseFocusRequester,
+            stopFocusRequester = stopFocusRequester,
         )
         SideControlButton(
             icon = Icons.Rounded.Forward10,
@@ -640,6 +668,7 @@ private fun SideControlButton(
     Box(
         modifier = Modifier
             .clip(CircleShape)
+            .nuvioFocusBorder(CircleShape, borderWidth = 2.dp)
             .clickable(onClick = onClick)
             .padding(metrics.sideButtonPadding),
         contentAlignment = Alignment.Center,
@@ -659,6 +688,8 @@ internal fun PlayPauseControlButton(
     isBuffering: Boolean,
     metrics: PlayerLayoutMetrics,
     onClick: () -> Unit,
+    focusRequester: FocusRequester? = null,
+    stopFocusRequester: FocusRequester? = null,
 ) {
     val playPausePainter = appIconPainter(
         if (isPlaying) AppIconResource.PlayerPause else AppIconResource.PlayerPlay,
@@ -667,6 +698,9 @@ internal fun PlayPauseControlButton(
     Box(
         modifier = Modifier
             .clip(CircleShape)
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .then(if (stopFocusRequester != null) Modifier.focusProperties { down = stopFocusRequester } else Modifier)
+            .nuvioFocusBorder(CircleShape)
             .clickable(onClick = onClick)
             .padding(metrics.playButtonPadding),
         contentAlignment = Alignment.Center,
@@ -707,6 +741,8 @@ private fun ProgressControls(
     onEpisodesClick: (() -> Unit)? = null,
     chapters: List<PlayerChapter> = emptyList(),
     onChaptersClick: (() -> Unit)? = null,
+    onStopClick: (() -> Unit)? = null,
+    stopFocusRequester: FocusRequester? = null,
     modifier: Modifier = Modifier,
 ) {
     val aspectRatioPainter = appIconPainter(AppIconResource.PlayerAspectRatio)
@@ -747,6 +783,18 @@ private fun ProgressControls(
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    if (onStopClick != null) {
+                        PlayerActionPillButton(
+                            label = stringResource(Res.string.compose_player_stop),
+                            icon = Icons.Rounded.Stop,
+                            onClick = onStopClick,
+                            modifier = if (stopFocusRequester != null) {
+                                Modifier.focusRequester(stopFocusRequester)
+                            } else {
+                                Modifier
+                            },
+                        )
+                    }
                     PlayerActionPillButton(
                         label = stringResource(resizeMode.labelRes),
                         painter = aspectRatioPainter,
@@ -894,6 +942,14 @@ internal fun LockedPlayerOverlay(
     modifier: Modifier = Modifier,
 ) {
     val durationMs = playbackSnapshot.durationMs.coerceAtLeast(1L)
+    val unlockFocusRequester = remember { FocusRequester() }
+    val isTvOrKeyboard = rememberIsTvOrKeyboardInput()
+    LaunchedEffect(isTvOrKeyboard) {
+        if (isTvOrKeyboard) {
+            withFrameNanos { }
+            runCatching { unlockFocusRequester.requestFocus() }
+        }
+    }
     val sliderColors = SliderDefaults.colors(
         thumbColor = Color.White,
         activeTrackColor = Color.White,
@@ -931,6 +987,8 @@ internal fun LockedPlayerOverlay(
                     .clip(CircleShape)
                     .background(Color.Black.copy(alpha = 0.52f))
                     .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                    .focusRequester(unlockFocusRequester)
+                    .nuvioFocusBorder(CircleShape)
                     .clickable(onClick = onUnlock),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1027,13 +1085,15 @@ private fun TimePill(
 private fun PlayerActionPillButton(
     label: String,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
     icon: ImageVector? = null,
     painter: Painter? = null,
     onLongClick: (() -> Unit)? = null,
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(22.dp))
+            .nuvioFocusBorder(RoundedCornerShape(22.dp), borderWidth = 2.dp)
             .then(
                 if (onLongClick != null) {
                     Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)

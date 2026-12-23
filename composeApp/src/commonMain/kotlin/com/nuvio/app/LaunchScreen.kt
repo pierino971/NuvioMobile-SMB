@@ -30,9 +30,9 @@ import com.nuvio.app.features.profiles.NuvioProfile
 import com.nuvio.app.features.profiles.ProfileBackgroundBackdrop
 import com.nuvio.app.features.settings.AppBrandWordmark
 import com.nuvio.app.features.settings.AppIconOption
+import com.nuvio.app.features.settings.brandedStringResource
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.app_brand_name
-import org.jetbrains.compose.resources.stringResource
 
 internal val launchWordmarkIcon = if (isIos) AppIconOption.ORIGINAL else null
 
@@ -101,7 +101,7 @@ private fun LoadingContent(playIntro: Boolean, onIntroFinished: () -> Unit) {
         } else {
             AppBrandWordmark(
                 icon = launchWordmarkIcon,
-                contentDescription = stringResource(Res.string.app_brand_name),
+                contentDescription = brandedStringResource(Res.string.app_brand_name),
                 modifier = Modifier.height(wordmarkHeight),
             )
         }

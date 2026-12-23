@@ -21,12 +21,12 @@ import io.github.alexzhirkevich.compottie.LottieCompositionSpec
 import io.github.alexzhirkevich.compottie.rememberLottieComposition
 import io.github.alexzhirkevich.compottie.rememberLottiePainter
 import com.nuvio.app.features.settings.AppIconOption
+import com.nuvio.app.features.settings.brandedStringResource
 import kotlinx.coroutines.flow.first
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.app_brand_name
 import nuvio.composeapp.generated.resources.launch_symbol
 import org.jetbrains.compose.resources.painterResource
-import org.jetbrains.compose.resources.stringResource
 
 internal val LocalLaunchAnimationLoading = staticCompositionLocalOf<((Boolean) -> Unit)?> { null }
 
@@ -70,7 +70,7 @@ internal fun LaunchAnimation(onFinished: () -> Unit) {
         } else {
             rememberLottiePainter(composition, progress = { progress.value })
         },
-        contentDescription = stringResource(Res.string.app_brand_name),
+        contentDescription = brandedStringResource(Res.string.app_brand_name),
         modifier = Modifier.size(220.dp),
     )
 }

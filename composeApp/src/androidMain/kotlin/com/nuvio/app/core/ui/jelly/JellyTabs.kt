@@ -12,14 +12,21 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
@@ -43,6 +50,7 @@ import com.nuvio.app.core.ui.FloatingNavigationItem
 import com.nuvio.app.core.ui.accentBrush
 import com.nuvio.app.core.ui.gradientMask
 import com.nuvio.app.core.ui.nuvio
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.core.ui.themePalette
 import com.nuvio.app.core.ui.visualNavIndex
 import org.jetbrains.compose.resources.painterResource
@@ -133,6 +141,7 @@ internal fun JellyTabTargets(
     motion: JellyMotion,
     compactSize: Boolean,
     modifier: Modifier,
+    isTopBar: Boolean = false,
 ) {
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     Row(modifier.padding(horizontal = 4.dp).selectableGroup()) {
@@ -142,8 +151,25 @@ internal fun JellyTabTargets(
                 motion.select(visualIndex)
                 item.onClick()
             }
+            val currentOnClick by rememberUpdatedState(onClick)
+            val currentSelected by rememberUpdatedState(item.selected)
+            var wasFocused by remember { mutableStateOf(false) }
             Box(
                 modifier = Modifier.weight(1f).fillMaxHeight()
+                    .nuvioFocusBorder(CircleShape, borderWidth = 2.dp)
+                    .then(
+                        if (isTopBar) {
+                            Modifier.onFocusChanged { state ->
+                                val focused = state.isFocused
+                                if (focused && !wasFocused && !currentSelected) {
+                                    currentOnClick()
+                                }
+                                wasFocused = focused
+                            }
+                        } else {
+                            Modifier
+                        },
+                    )
                     .selectable(
                         selected = item.selected,
                         role = Role.Tab,

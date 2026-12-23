@@ -64,8 +64,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -106,6 +109,8 @@ import com.nuvio.app.core.ui.TrackingListPickerDialog
 import com.nuvio.app.core.ui.nuvioSafeBottomPadding
 import com.nuvio.app.core.ui.rememberArtworkBackdrop
 import com.nuvio.app.core.ui.rememberHeroStretchState
+import com.nuvio.app.core.ui.rememberIsTvOrKeyboardInput
+import com.nuvio.app.isAndroidTv
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import com.nuvio.app.features.details.components.DetailActions
@@ -1120,7 +1125,17 @@ fun MetaDetailsScreen(
 
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                     val colorScheme = MaterialTheme.colorScheme
-                    val useTabletLayout = minOf(maxWidth, maxHeight) >= 600.dp
+                    val useTabletLayout = minOf(maxWidth, maxHeight) >= 600.dp || isAndroidTv
+                    val playFocusRequester = remember(meta.id) { FocusRequester() }
+                    var initialPlayFocused by remember(meta.id) { mutableStateOf(false) }
+                    val isTvOrKeyboard = rememberIsTvOrKeyboardInput()
+                    LaunchedEffect(meta.id, isPrimaryPlayEnabled, isTvOrKeyboard) {
+                        if (isTvOrKeyboard && isPrimaryPlayEnabled && episodeFocus == null && !initialPlayFocused) {
+                            initialPlayFocused = true
+                            withFrameNanos { }
+                            runCatching { playFocusRequester.requestFocus() }
+                        }
+                    }
                     val sectionSettings = if (useTabletLayout) {
                         metaScreenSettingsUiState.copy(
                             items = metaScreenSettingsUiState.items.filterNot { it.key in tabletHeroSectionKeys },
@@ -1292,6 +1307,7 @@ fun MetaDetailsScreen(
                                     state = listState,
                                     modifier = Modifier
                                         .fillMaxSize()
+                                        .focusProperties { canFocus = false }
                                         .then(episodeFocusScroll?.let { Modifier.nestedScroll(it) } ?: Modifier)
                                         .nestedScroll(heroStretchState.nestedScrollConnection)
                                         .zIndex(1f),
@@ -1310,6 +1326,7 @@ fun MetaDetailsScreen(
                                                 heroTrailerMuted = heroTrailerMuted,
                                                 onHeroTrailerMuteToggle = HeroTrailerAudioState::toggleMuted,
                                                 onHeightChanged = { heroHeightPx.intValue = it },
+                                                minHeroHeight = if (isAndroidTv) screenHeight else 660.dp,
                                                 actions = if (isSectionEnabled(MetaScreenSectionKey.ACTIONS)) {
                                                     {
                                                         DetailActions(
@@ -1320,6 +1337,7 @@ fun MetaDetailsScreen(
                                                             isFavorite = isFavorite,
                                                             isTablet = true,
                                                             shuffleEnabled = shuffleSettings.enabled,
+                                                            primaryFocusRequester = playFocusRequester,
                                                             onPlayClick = onPrimaryPlayClick,
                                                             onPlayLongClick = if (showManualPlayOption) onPrimaryPlayLongClick else null,
                                                             onShuffleClick = onShuffleClick,
@@ -1380,6 +1398,7 @@ fun MetaDetailsScreen(
                                         onSaveLongClick = openLibraryListPicker,
                                         onFavoriteClick = toggleFavorite,
                                         onFileDetailsClick = openFileDetails,
+                                        primaryFocusRequester = playFocusRequester,
                                         onWatchedClick = toggleWatched,
                                         showManualPlayOption = showManualPlayOption,
                                         preferredEpisodeSeasonNumber = seriesAction?.seasonNumber,
@@ -1506,6 +1525,7 @@ fun MetaDetailsScreen(
                             },
                             onBack = onBackFromDetails,
                             onToggleSaved = toggleSaved,
+                            downFocusRequester = playFocusRequester.takeIf { isPrimaryPlayEnabled },
                         )
 
                         selectedEpisodeForActions
@@ -2037,6 +2057,7 @@ private fun DetailHeaderOverlay(
     headerBackground: (@Composable () -> Unit)?,
     onBack: () -> Unit,
     onToggleSaved: () -> Unit,
+    downFocusRequester: FocusRequester? = null,
 ) {
     val headerTarget = if (isHeroCollapsed.value) 1f else 0f
     val headerProgress by animateFloatAsState(
@@ -2056,6 +2077,13 @@ private fun DetailHeaderOverlay(
                 .padding(
                     start = 12.dp,
                     top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 8.dp,
+                )
+                .then(
+                    if (downFocusRequester != null) {
+                        Modifier.focusProperties { down = downFocusRequester }
+                    } else {
+                        Modifier
+                    },
                 )
                 .zIndex(2f),
             containerColor = Color.Transparent,
@@ -2242,6 +2270,7 @@ private fun LazyListScope.configuredMetaSectionItems(
     onSaveLongClick: (() -> Unit)?,
     onFavoriteClick: (() -> Unit)? = null,
     onFileDetailsClick: (() -> Unit)? = null,
+    primaryFocusRequester: FocusRequester? = null,
     onWatchedClick: () -> Unit,
     showManualPlayOption: Boolean,
     preferredEpisodeSeasonNumber: Int?,
@@ -2301,12 +2330,16 @@ private fun LazyListScope.configuredMetaSectionItems(
                     isPrimaryPlayEnabled = isPrimaryPlayEnabled,
                     isSaved = isSaved,
                     isWatched = isWatched,
+                    isFavorite = isFavorite,
                     onPrimaryPlayClick = onPrimaryPlayClick,
                     onShuffleClick = onShuffleClick,
                     shuffleEnabled = shuffleEnabled,
                     onPrimaryPlayLongClick = onPrimaryPlayLongClick,
                     onSaveClick = onSaveClick,
                     onSaveLongClick = onSaveLongClick,
+                    onFavoriteClick = onFavoriteClick,
+                    onFileDetailsClick = onFileDetailsClick,
+                    primaryFocusRequester = primaryFocusRequester,
                     onWatchedClick = onWatchedClick,
                     showManualPlayOption = showManualPlayOption,
                     preferredEpisodeSeasonNumber = preferredEpisodeSeasonNumber,
@@ -2493,6 +2526,7 @@ private fun ConfiguredMetaSections(
     onSaveLongClick: (() -> Unit)?,
     onFavoriteClick: (() -> Unit)? = null,
     onFileDetailsClick: (() -> Unit)? = null,
+    primaryFocusRequester: FocusRequester? = null,
     onWatchedClick: () -> Unit,
     showManualPlayOption: Boolean,
     preferredEpisodeSeasonNumber: Int?,
@@ -2542,6 +2576,7 @@ private fun ConfiguredMetaSections(
                     isFavorite = isFavorite,
                     isTablet = isTablet,
                     shuffleEnabled = shuffleEnabled,
+                    primaryFocusRequester = primaryFocusRequester,
                     onPlayClick = onPrimaryPlayClick,
                     onPlayLongClick = if (showManualPlayOption) onPrimaryPlayLongClick else null,
                     onShuffleClick = onShuffleClick,

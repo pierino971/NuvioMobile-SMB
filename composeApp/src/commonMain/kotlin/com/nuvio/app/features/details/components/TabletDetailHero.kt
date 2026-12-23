@@ -282,6 +282,7 @@ fun TabletDetailHero(
     onHeroTrailerMuteToggle: () -> Unit,
     onHeightChanged: (Int) -> Unit,
     actions: (@Composable () -> Unit)?,
+    minHeroHeight: Dp = TabletHeroHeight,
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val space = NuvioTokens.Space
@@ -296,7 +297,7 @@ fun TabletDetailHero(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = TabletHeroHeight)
+            .heightIn(min = minHeroHeight)
             .onSizeChanged { onHeightChanged(it.height) },
     ) {
         Column(

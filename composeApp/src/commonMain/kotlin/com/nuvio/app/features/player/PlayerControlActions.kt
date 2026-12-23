@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -45,6 +47,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -57,6 +62,7 @@ import androidx.compose.ui.unit.sp
 import com.nuvio.app.core.ui.AppIconResource
 import com.nuvio.app.core.ui.NuvioBackButton
 import com.nuvio.app.core.ui.appIconPainter
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.core.ui.nuvioTypeScale
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
@@ -137,11 +143,14 @@ internal fun PlayerControlActions(
     onOpenInExternalPlayer: (() -> Unit)?,
     onStreamInfoClick: () -> Unit,
     onSubmitIntroClick: (() -> Unit)?,
+    onStopClick: (() -> Unit)? = null,
+    stopFocusRequester: FocusRequester? = null,
     onInteraction: () -> Unit,
 ) {
     val actions = playerControlActions(
         playbackSnapshot = playbackSnapshot,
         resizeMode = resizeMode,
+        onStopClick = onStopClick,
         onSubtitleClick = onSubtitleClick,
         onSubtitleLongClick = onSubtitleLongClick,
         onAudioClick = onAudioClick,
@@ -170,10 +179,14 @@ internal fun PlayerControlActions(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
-                modifier = Modifier.weight(1f).offset(x = startOffset).horizontalScroll(scrollState),
+                modifier = Modifier
+                    .weight(1f)
+                    .offset(x = startOffset)
+                    .focusProperties { canFocus = false }
+                    .horizontalScroll(scrollState),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                actions.take(if (expanded) actions.size else 5).forEach { action ->
+                actions.take(if (expanded) actions.size else 5).forEachIndexed { index, action ->
                     PlayerAction(
                         description = action.description,
                         onClick = {
@@ -183,6 +196,11 @@ internal fun PlayerControlActions(
                         icon = action.icon,
                         painter = action.painter,
                         iconSize = action.iconSize,
+                        modifier = if (index == 0 && onStopClick != null && stopFocusRequester != null) {
+                            Modifier.focusRequester(stopFocusRequester)
+                        } else {
+                            Modifier
+                        },
                         onLongClick = action.onLongClick?.let { longClick ->
                             {
                                 onInteraction()
@@ -205,7 +223,12 @@ internal fun PlayerControlActions(
                 }
             }
             Box(
-                modifier = Modifier.height(48.dp).widthIn(min = 48.dp).clickable(
+                modifier = Modifier
+                    .height(48.dp)
+                    .widthIn(min = 48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .nuvioFocusBorder(RoundedCornerShape(10.dp), borderWidth = 2.dp)
+                    .clickable(
                     role = Role.Button,
                     onClickLabel = stringResource(
                         if (showRemainingTime) Res.string.compose_player_show_elapsed_time else Res.string.compose_player_show_remaining_time,
@@ -232,6 +255,7 @@ internal fun PlayerControlActions(
 private fun PlayerAction(
     description: String,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
     icon: ImageVector? = null,
     painter: Painter? = null,
     iconSize: Dp = 24.dp,
@@ -240,9 +264,10 @@ private fun PlayerAction(
 ) {
     if (onLongClick != null) {
         Box(
-            modifier = Modifier
+            modifier = modifier
                 .size(48.dp)
                 .clip(CircleShape)
+                .nuvioFocusBorder(CircleShape, borderWidth = 2.dp)
                 .combinedClickable(
                     role = Role.Button,
                     onClick = onClick,
@@ -254,7 +279,12 @@ private fun PlayerAction(
         }
         return
     }
-    IconButton(onClick = onClick, modifier = Modifier.size(48.dp)) {
+    IconButton(
+        onClick = onClick,
+        modifier = modifier
+            .size(48.dp)
+            .nuvioFocusBorder(CircleShape, borderWidth = 2.dp),
+    ) {
         PlayerActionIcon(description, icon, painter, iconSize, tint)
     }
 }
@@ -291,8 +321,15 @@ internal fun playerControlActions(
     onStreamInfoClick: () -> Unit,
     onSubmitIntroClick: (() -> Unit)?,
     onSubtitleLongClick: (() -> Unit)? = null,
+    onStopClick: (() -> Unit)? = null,
 ): List<PlayerControlAction> =
     listOfNotNull(
+        onStopClick?.let {
+            PlayerControlAction(
+                stringResource(Res.string.compose_player_stop), it,
+                icon = Icons.Rounded.Stop,
+            )
+        },
         onNextEpisodeClick?.let {
             PlayerControlAction(
                 stringResource(Res.string.player_next_episode), it,

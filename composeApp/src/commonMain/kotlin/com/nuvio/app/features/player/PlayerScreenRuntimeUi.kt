@@ -37,6 +37,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.core.ui.NuvioStatusModal
 import com.nuvio.app.features.details.MetaDetailsRepository
 import com.nuvio.app.core.ui.LocalFold
+import com.nuvio.app.features.cast.CastDevicePickerSheet
+import com.nuvio.app.features.cast.CastMediaRequest
+import com.nuvio.app.features.cast.CastRemotePlayerOverlay
+import com.nuvio.app.features.cast.CastSessionManager
+import com.nuvio.app.features.cast.CastSubtitleTrack
+import com.nuvio.app.features.cast.isCastingUiAvailable
 import com.nuvio.app.features.p2p.P2pStreamingState
 import com.nuvio.app.features.party.PartyRepository
 import com.nuvio.app.features.p2p.formatP2pMegabytes
@@ -145,10 +151,18 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
     val fold = LocalFold.current?.takeIf { !isInPip }
     val videoModifier = if (fold != null) Modifier.fillMaxWidth().height(fold.top) else Modifier.fillMaxSize()
     val panelModifier = if (fold != null) Modifier.fillMaxSize().padding(top = fold.bottom) else Modifier.fillMaxSize()
+    val castState by CastSessionManager.state.collectAsStateWithLifecycle()
+    val castUiAvailable = remember { isCastingUiAvailable() }
+    val isCastingHere = castUiAvailable && castState.connectedDevice != null
     val playbackGesturesEnabled = initialLoadCompleted && errorMessage == null
+    val isAnyPlayerOverlayOpen = isPanelOpen || showChaptersPanel || showSwitchEngineConfirm ||
+        showStreamInfo || errorMessage != null || isCastingHere || pendingP2pSwitch != null
+    val captureSurfaceKeys = !controlsVisible && !playerControlsLocked && !isAnyPlayerOverlayOpen
     val keyFocusRequester = remember { FocusRequester() }
-    LaunchedEffect(keyFocusRequester) {
-        keyFocusRequester.requestFocus()
+    LaunchedEffect(captureSurfaceKeys) {
+        if (captureSurfaceKeys) {
+            runCatching { keyFocusRequester.requestFocus() }
+        }
     }
 
     BindAutoSyncRuntimeEffects() // AutoSync hook
@@ -160,8 +174,20 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
             .clipToBounds()
             .onSizeChanged { layoutSize = it }
             .onKeyEvent { event ->
-                if (event.type != KeyEventType.KeyDown || playerControlsLocked) return@onKeyEvent false
+                if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                if (playerControlsLocked) {
+                    if (event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.Spacebar) {
+                        revealLockedOverlay()
+                        return@onKeyEvent true
+                    }
+                    return@onKeyEvent false
+                }
+                if (!captureSurfaceKeys) return@onKeyEvent false
                 when {
+                    event.key == Key.DirectionCenter || event.key == Key.Enter -> {
+                        controlsVisible = true
+                        controlsActivityTick += 1
+                    }
                     event.key == Key.Spacebar -> togglePlayback()
                     event.key == Key.DirectionLeft && playbackGesturesEnabled -> seekBy(-10_000L)
                     event.key == Key.DirectionRight && playbackGesturesEnabled -> seekBy(10_000L)
@@ -172,7 +198,7 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
                 true
             }
             .focusRequester(keyFocusRequester)
-            .focusable()
+            .focusable(enabled = captureSurfaceKeys)
             .playerSurfaceTapGestures(
                 layoutSize = layoutSize,
                 playbackGesturesEnabled = playbackGesturesEnabled,
@@ -240,7 +266,7 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
             trackersPrepared = true
         }
 
-        if (playerSurfaceSourceUrl != null && trackersPrepared) {
+        if (!isCastingHere && playerSurfaceSourceUrl != null && trackersPrepared) {
             key(playbackKey) {
                 val active = remember { mutableStateOf(true) }
                 DisposableEffect(Unit) {
@@ -310,24 +336,38 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
             )
         }
 
-        RenderPlayerControls(
-            displayedPositionMs = displayedPositionMs,
-            isEpisode = isEpisode,
-            folded = fold != null,
-            modifier = panelModifier,
-        )
-        Box(modifier = videoModifier) {
-            RenderPlaybackOverlays(
-                runtime = runtime,
-                displayedPositionMs = displayedPositionMs,
-                currentGestureFeedback = currentGestureFeedback,
-                p2pInitialLoadingMessage = p2pInitialLoadingMessage,
-                p2pInitialLoadingProgress = p2pInitialLoadingProgress,
-                showP2pRebufferStats = showP2pRebufferStats,
-                p2pRebufferMessage = p2pRebufferMessage,
-                p2pRebufferProgress = p2pRebufferProgress,
-                folded = fold != null,
+        if (isCastingHere) {
+            CastRemotePlayerOverlay(
+                state = castState,
+                onSwitchDevice = { showCastPickerModal = true },
+                onBack = {
+                    flushWatchProgress()
+                    args.onBack()
+                },
+                modifier = Modifier.fillMaxSize(),
             )
+        } else {
+            RenderPlayerControls(
+                displayedPositionMs = displayedPositionMs,
+                isEpisode = isEpisode,
+                folded = fold != null,
+                castUiAvailable = castUiAvailable,
+                castActive = castState.connectedDevice != null,
+                modifier = panelModifier,
+            )
+            Box(modifier = videoModifier) {
+                RenderPlaybackOverlays(
+                    runtime = runtime,
+                    displayedPositionMs = displayedPositionMs,
+                    currentGestureFeedback = currentGestureFeedback,
+                    p2pInitialLoadingMessage = p2pInitialLoadingMessage,
+                    p2pInitialLoadingProgress = p2pInitialLoadingProgress,
+                    showP2pRebufferStats = showP2pRebufferStats,
+                    p2pRebufferMessage = p2pRebufferMessage,
+                    p2pRebufferProgress = p2pRebufferProgress,
+                    folded = fold != null,
+                )
+            }
         }
     }
     Box(modifier = panelModifier) {
@@ -372,6 +412,8 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
     displayedPositionMs: Long,
     isEpisode: Boolean,
     folded: Boolean,
+    castUiAvailable: Boolean,
+    castActive: Boolean,
     modifier: Modifier,
 ) {
     val isInPip = rememberIsInPictureInPicture()
@@ -428,6 +470,12 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
                 null
             },
             partyActive = partyActive,
+            onCastClick = if (castUiAvailable) {
+                { showCastPickerModal = true }
+            } else {
+                null
+            },
+            castActive = castUiAvailable && castActive,
             onTogglePlayback = { togglePlayback() },
             onSeekBack = { seekBy(-10_000L) },
             onSeekForward = { seekBy(10_000L) },
@@ -875,6 +923,35 @@ private fun PlayerScreenRuntime.RenderPlayerModals(displayedPositionMs: Long) {
                 switchPlaybackEngine()
             },
             onDismiss = { showSwitchEngineConfirm = false },
+        )
+    }
+    if (isCastingUiAvailable()) {
+        val castSource: String? = p2pResolvedSourceUrl?.takeIf { activeTorrentInfoHash != null && it.isNotBlank() } ?: activeSourceUrl
+        val castRequest = castSource?.takeIf { it.isNotBlank() }?.let { url ->
+            CastMediaRequest(
+                sourceUrl = url,
+                title = title,
+                subtitle = activeEpisodeTitle,
+                posterUrl = poster ?: background,
+                sourceHeaders = activeSourceHeaders,
+                startPositionMs = displayedPositionMs,
+                durationMs = playbackSnapshot.durationMs,
+                subtitles = visibleAddonSubtitles.map { sub ->
+                    CastSubtitleTrack(
+                        id = sub.selectionKey,
+                        label = sub.display,
+                        language = sub.language,
+                        url = sub.url,
+                    )
+                },
+                activeSubtitleId = selectedAddonSubtitleId,
+                localPlaybackOwnerKey = activeSourceUrl,
+            )
+        }
+        CastDevicePickerSheet(
+            visible = showCastPickerModal,
+            mediaRequest = castRequest,
+            onDismiss = { showCastPickerModal = false },
         )
     }
 }

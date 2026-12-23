@@ -25,6 +25,7 @@ import androidx.lifecycle.compose.currentStateAsState
 import androidx.lifecycle.compose.rememberLifecycleOwner
 import com.nuvio.app.isLowRamDevice
 import com.nuvio.app.core.ui.LocalScreenActive
+import com.nuvio.app.core.ui.TopBarFocus
 
 @Composable
 internal fun RootTabHost(
@@ -37,8 +38,15 @@ internal fun RootTabHost(
     val parentLifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val hostActive = active && parentLifecycleState.isAtLeast(Lifecycle.State.STARTED)
     val focusManager = LocalFocusManager.current
-    DisposableEffect(selectedTab, hostActive, profileId) {
+    DisposableEffect(hostActive, profileId) {
         onDispose { focusManager.clearFocus(force = true) }
+    }
+    DisposableEffect(selectedTab) {
+        onDispose {
+            if (!TopBarFocus.hasFocus) {
+                focusManager.clearFocus(force = true)
+            }
+        }
     }
 
     key(profileId) {

@@ -25,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
@@ -168,7 +169,7 @@ fun NuvioReorderableLazyColumn(
         val density = LocalDensity.current
         LazyColumn(
             state = state,
-            modifier = modifier,
+            modifier = modifier.focusProperties { canFocus = false },
             contentPadding = contentPadding,
             verticalArrangement = Arrangement.spacedBy(itemSpacing),
         ) {

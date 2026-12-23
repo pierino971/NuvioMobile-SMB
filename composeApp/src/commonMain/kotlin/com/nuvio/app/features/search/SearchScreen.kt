@@ -12,7 +12,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -32,12 +35,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
@@ -50,6 +62,7 @@ import com.nuvio.app.core.ui.NuvioScreen
 import com.nuvio.app.core.ui.NuvioNetworkOfflineCard
 import com.nuvio.app.core.ui.NuvioScreenHeader
 import com.nuvio.app.core.ui.nuvioConsumePointerEvents
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.core.ui.withDuplicateSafeLazyKeys
 import com.nuvio.app.core.ui.ScreenActivityEffect
 import com.nuvio.app.features.addons.AddonRepository
@@ -58,6 +71,7 @@ import com.nuvio.app.features.addons.hasPendingEnabledManifests
 import com.nuvio.app.features.home.HomeCatalogSettingsRepository
 import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.home.buildAddonCatalogRefreshSignature
+import com.nuvio.app.features.home.stableKey
 import com.nuvio.app.features.home.components.HomeCatalogRowSection
 import com.nuvio.app.features.home.components.HomeEmptyStateCard
 import com.nuvio.app.features.home.components.homeSectionHorizontalPaddingForWidth
@@ -98,6 +112,8 @@ fun SearchScreen(
     scrollToTopRequests: Flow<Unit> = emptyFlow(),
 ) {
     val focusRequester = remember { FocusRequester() }
+    val firstResultFocusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
     var isSearchFocused by remember { mutableStateOf(false) }
 
     ScreenActivityEffect(listState) { screenActive ->
@@ -132,7 +148,29 @@ fun SearchScreen(
     val networkStatusUiState by NetworkStatusRepository.uiState.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
     var lastRequestedQuery by rememberSaveable { mutableStateOf<String?>(null) }
+    var autoFocusPendingForQuery by rememberSaveable { mutableStateOf<String?>(null) }
     var observedOfflineState by remember { mutableStateOf(false) }
+    val normalizedActiveQuery = query.trim()
+    val firstNonEmptySection = uiState.sections.firstOrNull { it.items.isNotEmpty() }
+    val firstResultItem = firstNonEmptySection?.items?.firstOrNull()
+    val hasSearchResults = normalizedActiveQuery.isNotBlank() && firstNonEmptySection != null
+    val firstResultKey = if (
+        hasSearchResults &&
+        lastRequestedQuery == normalizedActiveQuery &&
+        firstResultItem != null
+    ) {
+        "$normalizedActiveQuery:${firstNonEmptySection.key}:${firstResultItem.stableKey()}"
+    } else {
+        null
+    }
+
+    LaunchedEffect(autoFocusPendingForQuery, firstResultKey) {
+        val pendingQuery = autoFocusPendingForQuery ?: return@LaunchedEffect
+        if (pendingQuery != normalizedActiveQuery || firstResultKey == null) return@LaunchedEffect
+        withFrameNanos { }
+        runCatching { firstResultFocusRequester.requestFocus() }
+        autoFocusPendingForQuery = null
+    }
     val discoverInFocus by remember(query, listState) {
         derivedStateOf {
             query.isBlank() && listState.firstVisibleItemIndex > 0
@@ -273,12 +311,43 @@ fun SearchScreen(
                             placeholder = stringResource(Res.string.compose_search_placeholder),
                             textStyle = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.Content),
                             shape = RoundedCornerShape(NuvioTokens.Radius.xl),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(
+                                onSearch = {
+                                    val q = query.trim()
+                                    if (q.isNotBlank()) {
+                                        keyboardController?.hide()
+                                        autoFocusPendingForQuery = q
+                                        if (hasSearchResults) {
+                                            runCatching { firstResultFocusRequester.requestFocus() }
+                                            autoFocusPendingForQuery = null
+                                        }
+                                    }
+                                },
+                            ),
                             modifier = Modifier
                                 .focusRequester(focusRequester)
+                                .focusProperties {
+                                    if (hasSearchResults) {
+                                        down = firstResultFocusRequester
+                                    }
+                                }
+                                .onPreviewKeyEvent { event ->
+                                    if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown && hasSearchResults) {
+                                        keyboardController?.hide()
+                                        runCatching { firstResultFocusRequester.requestFocus() }
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
                                 .onFocusChanged { isSearchFocused = it.isFocused },
                             trailingContent = if (query.isNotBlank()) {
                                 {
-                                    IconButton(onClick = { query = "" }) {
+                                    IconButton(
+                                        onClick = { query = "" },
+                                        modifier = Modifier.nuvioFocusBorder(CircleShape, borderWidth = 2.dp),
+                                    ) {
                                         Icon(
                                             imageVector = Icons.Rounded.Close,
                                             contentDescription = stringResource(Res.string.compose_search_clear),
@@ -388,6 +457,11 @@ fun SearchScreen(
                                 fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
                                 onPosterClick = onPosterClick,
                                 onPosterLongClick = onPosterLongClick,
+                                firstItemFocusRequester = if (section.key == firstNonEmptySection?.key) {
+                                    firstResultFocusRequester
+                                } else {
+                                    null
+                                },
                             )
                         }
                         if (uiState.isLoading) {
@@ -502,6 +576,7 @@ internal fun SearchRecentRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .nuvioFocusBorder(RoundedCornerShape(16.dp), borderWidth = 2.dp)
             .clickable(onClick = onSearchPress)
             .padding(vertical = 2.dp)
             .background(
