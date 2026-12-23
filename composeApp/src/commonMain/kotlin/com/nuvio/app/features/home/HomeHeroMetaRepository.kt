@@ -85,7 +85,12 @@ internal object HomeHeroMetaRepository {
 
     private suspend fun fetchDetails(item: MetaPreview): MetaDetails? =
         try {
-            MetaDetailsRepository.fetch(type = item.type, id = item.id)
+            MetaDetailsRepository.fetch(
+                type = item.type,
+                id = item.id,
+                cacheResult = true,
+                allowColdServerIndex = false,
+            )
         } catch (error: Throwable) {
             if (error is CancellationException) throw error
             null

@@ -43,7 +43,14 @@ internal data class ServerLibraryRef(
     val library: ServerLibrary,
 ) {
     val title: String
-        get() = "${connection.name} · ${library.name}"
+        get() = if (connection.name.equals(library.name, ignoreCase = true) ||
+            connection.name.endsWith(" · ${library.name}", ignoreCase = true) ||
+            connection.name.endsWith(" / ${library.name}", ignoreCase = true)
+        ) {
+            connection.name
+        } else {
+            "${connection.name} · ${library.name}"
+        }
 
     val target: CatalogTarget.Server
         get() = CatalogTarget.Server(connection.id, library.id, library.kind.contentType)
@@ -58,6 +65,11 @@ internal object ServerCatalog {
     fun libraries(): List<ServerLibraryRef> =
         ServerRepository.enabledConnections().flatMap { connection ->
             connection.selectedLibraries.map { ServerLibraryRef(connection, it) }
+        }
+
+    fun browseOnlyFolders(): List<ServerLibraryRef> =
+        ServerRepository.enabledConnections().flatMap { connection ->
+            connection.browseOnlyLibraries.map { ServerLibraryRef(connection, it) }
         }
 
     fun titleLibraries(): List<ServerLibraryRef> =
@@ -89,7 +101,15 @@ internal object ServerCatalog {
             type = ref.library.kind.contentType,
             catalogId = ref.library.id,
             supportsPagination = true,
-            descriptorSignature = "${ref.connection.address}|${ref.connection.name}|${ref.library.name}|${ref.connection.metaSignature()}",
+            descriptorSignature = buildString {
+                append(ref.connection.address)
+                append('|').append(ref.connection.name)
+                append('|').append(ref.library.name)
+                append('|').append(ref.library.kind.contentType)
+                append('|').append(ref.connection.metaSignature())
+                val version = ServerRepository.provider(ref.connection)?.catalogVersion(ref.connection.id) ?: 0L
+                if (version != 0L) append("|v").append(version)
+            },
             serverConnectionId = ref.connection.id,
         )
     }
@@ -129,7 +149,12 @@ internal object ServerCatalog {
 
     fun isServerKey(key: String): Boolean = key.startsWith(HOME_KEY_PREFIX)
 
-    suspend fun page(target: CatalogTarget.Server, skip: Int, limit: Int = SERVER_CATALOG_PAGE_SIZE): CatalogPage {
+    suspend fun page(
+        target: CatalogTarget.Server,
+        skip: Int,
+        limit: Int = SERVER_CATALOG_PAGE_SIZE,
+        allowColdSmbIndex: Boolean = true,
+    ): CatalogPage {
         val connection = ServerRepository.connection(target.connectionId) ?: throw ServerException(ServerFailure.NOT_FOUND)
         target.collectionId?.let { collectionId ->
             return pageOf(connection, skip, limit) {
@@ -148,9 +173,16 @@ internal object ServerCatalog {
         }
         val library = connection.libraries.firstOrNull { it.id == target.libraryId }
             ?: throw ServerException(ServerFailure.NOT_FOUND)
+        if (library.browseOnly) {
+            return CatalogPage(items = emptyList(), rawItemCount = 0, nextSkip = null, totalCount = 0)
+        }
         return pageOf(connection, skip, limit) {
             ServerRepository.call(target.connectionId) { provider, session ->
-                provider.libraryPage(session, library, skip, limit)
+                if (!allowColdSmbIndex && provider is com.nuvio.app.features.servers.smb.SmbProvider) {
+                    provider.libraryPageFromCacheOnly(session, library, skip, limit)
+                } else {
+                    provider.libraryPage(session, library, skip, limit)
+                }
             }
         }
     }
@@ -168,6 +200,7 @@ internal object ServerCatalog {
             items = page.items.map(connection.presenter()),
             rawItemCount = page.items.size,
             nextSkip = loaded.takeIf { hasMore },
+            totalCount = page.totalCount,
         )
     }
 
@@ -181,7 +214,7 @@ internal object ServerCatalog {
             addonName = label,
             target = ref.target,
             items = page.items,
-            availableItemCount = page.rawItemCount,
+            availableItemCount = page.totalCount ?: page.rawItemCount,
             hasMore = page.nextSkip != null,
         )
     }
@@ -210,6 +243,17 @@ internal object ServerCatalog {
 
     suspend fun details(ref: ServerItemRef): ServerItemDetails =
         ServerRepository.call(ref.connectionId) { provider, session -> provider.details(session, ref.itemId) }
+
+    suspend fun details(ref: ServerItemRef, allowColdSmbIndex: Boolean): ServerItemDetails? {
+        if (allowColdSmbIndex) return details(ref)
+        return ServerRepository.call(ref.connectionId) { provider, session ->
+            if (provider is com.nuvio.app.features.servers.smb.SmbProvider) {
+                provider.detailsFromCacheOnly(session, ref.itemId)
+            } else {
+                provider.details(session, ref.itemId)
+            }
+        }
+    }
 
     private fun homeKey(connectionId: String, libraryId: String) = "$HOME_KEY_PREFIX$connectionId:$libraryId"
 

@@ -2,6 +2,9 @@ package com.nuvio.app.features.servers
 
 import co.touchlab.kermit.Logger
 import com.nuvio.app.features.profiles.ProfileRepository
+import com.nuvio.app.features.servers.smb.SmbProvider
+import com.nuvio.app.features.servers.tailscale.TAILNET_PEER_PROVIDER_ID
+import com.nuvio.app.features.servers.tailscale.TailnetPlatformService
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
@@ -77,12 +80,32 @@ object ServerRepository {
         loadedProfileId = null
         syncState = ServerSyncState()
         runCatching { ServerStorage.clear() }.onFailure { log.w(it) { "Unable to clear server storage" } }
+        val registeredSmb = ServerProviders.forId(SmbProvider.ID) as? SmbProvider
+        registeredSmb?.clearAllLocalState()
+        if (registeredSmb !== SmbProvider.shared) {
+            SmbProvider.shared.clearAllLocalState()
+        }
         _uiState.value = ServersUiState(revision = _uiState.value.revision + 1)
         ServerMatcher.shared.clear()
     }
 
+    internal fun notifyIndexUpdated() {
+        ServerMatcher.shared.clear()
+        _uiState.update { it.copy(revision = it.revision + 1) }
+    }
+
     fun removeProfile(profileId: Int) {
-        readConnections(profileId).forEach { deleteCredential(it.credentialRef) }
+        val connectionsToClear = (
+            readConnections(profileId) +
+                if (loadedProfileId == profileId) _uiState.value.connections else emptyList()
+            ).distinctBy { it.id }
+        connectionsToClear.forEach { connection ->
+            deleteCredential(connection.credentialRef)
+            if (connection.providerId == SmbProvider.ID) {
+                val smbProvider = (ServerProviders.forId(SmbProvider.ID) as? SmbProvider) ?: SmbProvider.shared
+                smbProvider.clearConnectionLocalState(connection.id)
+            }
+        }
         runCatching { ServerStorage.write(connectionsKey(profileId), null) }
         runCatching { ServerStorage.write(syncKey(profileId), null) }
         if (loadedProfileId == profileId) load(profileId)
@@ -235,7 +258,12 @@ object ServerRepository {
         if (startedGeneration != generation || profileId != loadedProfileId) {
             throw CancellationException("Server scope changed")
         }
-        val connection = draft.copy(libraries = mergeLibraries(existing?.libraries.orEmpty(), libraries))
+        val resolvedLibraries = if (provider.preservesLibrarySelectionOnReconnect) {
+            mergeLibraries(existing?.libraries.orEmpty(), libraries)
+        } else {
+            libraries
+        }
+        val connection = draft.copy(libraries = resolvedLibraries)
         store(connection, signIn.token)
         existing?.let { deleteCredential(it.credentialRef) }
         return connection
@@ -249,20 +277,60 @@ object ServerRepository {
             invalidate = true,
         )
         setFailure(connection.id, null)
+        if (connection.providerId == SmbProvider.ID) {
+            TailnetPlatformService.onLocalSmbChanged()
+        }
     }
 
     suspend fun refreshLibraries(connectionId: String) {
         val libraries = call(connectionId) { provider, session -> provider.libraries(session) }
-        updateConnection(connectionId) { it.copy(libraries = mergeLibraries(it.libraries, libraries)) }
+        val current = connection(connectionId) ?: return
+        val merged = mergeLibraries(current.libraries, libraries)
+        if (merged == current.libraries) return
+        updateConnection(connectionId) {
+            val latestMerged = mergeLibraries(it.libraries, libraries)
+            if (latestMerged == it.libraries) it else it.copy(libraries = latestMerged)
+        }
     }
 
     fun setLibrarySelected(connectionId: String, libraryId: String, selected: Boolean) {
+        var providerId = ""
         updateConnection(connectionId) { connection ->
-            connection.copy(
-                libraries = connection.libraries.map {
+            providerId = connection.providerId
+            val updated = provider(connection)?.updateLibrarySelection(connection.libraries, libraryId, selected)
+                ?: connection.libraries.map {
                     if (it.id == libraryId) it.copy(selected = selected) else it
-                },
-            )
+                }
+            connection.copy(libraries = updated)
+        }
+        if (providerId == SmbProvider.ID) {
+            val smbProvider = (ServerProviders.forId(SmbProvider.ID) as? SmbProvider) ?: SmbProvider.shared
+            scope.launch { runCatching { smbProvider.onConnectionStateChanged(connectionId) } }
+            TailnetPlatformService.onLocalSmbChanged()
+        } else if (providerId == TAILNET_PEER_PROVIDER_ID) {
+            TailnetPlatformService.onServerConnectionStateChanged(connectionId)
+        }
+    }
+
+    fun setLibraryBrowseOnly(connectionId: String, libraryId: String, browseOnly: Boolean) {
+        var providerId = ""
+        updateConnection(connectionId) { connection ->
+            providerId = connection.providerId
+            val updatedBase = connection.libraries.map {
+                if (it.id == libraryId) it.copy(browseOnly = browseOnly) else it
+            }
+            val targetSelected = updatedBase.firstOrNull { it.id == libraryId }?.selected == true
+            val resolved = if (!browseOnly && targetSelected) {
+                provider(connection)?.updateLibrarySelection(updatedBase, libraryId, true) ?: updatedBase
+            } else {
+                updatedBase
+            }
+            connection.copy(libraries = resolved)
+        }
+        if (providerId == SmbProvider.ID) {
+            val smbProvider = (ServerProviders.forId(SmbProvider.ID) as? SmbProvider) ?: SmbProvider.shared
+            scope.launch { runCatching { smbProvider.onConnectionStateChanged(connectionId) } }
+            TailnetPlatformService.onLocalSmbChanged()
         }
     }
 
@@ -275,7 +343,18 @@ object ServerRepository {
     }
 
     fun setEnabled(connectionId: String, enabled: Boolean) {
-        updateConnection(connectionId) { it.copy(enabled = enabled) }
+        var providerId = ""
+        updateConnection(connectionId) { connection ->
+            providerId = connection.providerId
+            connection.copy(enabled = enabled)
+        }
+        if (providerId == SmbProvider.ID) {
+            val smbProvider = (ServerProviders.forId(SmbProvider.ID) as? SmbProvider) ?: SmbProvider.shared
+            scope.launch { runCatching { smbProvider.onConnectionStateChanged(connectionId) } }
+            TailnetPlatformService.onLocalSmbChanged()
+        } else if (providerId == TAILNET_PEER_PROVIDER_ID) {
+            TailnetPlatformService.onServerConnectionStateChanged(connectionId)
+        }
     }
 
     fun remove(connectionId: String) {
@@ -284,7 +363,13 @@ object ServerRepository {
         saveConnections(_uiState.value.connections.filterNot { it.id == connectionId }, invalidate = true)
         deleteCredential(connection.credentialRef)
         setFailure(connectionId, null)
-        if (session != null) {
+        if (connection.providerId == SmbProvider.ID) {
+            val smbProvider = (ServerProviders.forId(SmbProvider.ID) as? SmbProvider) ?: SmbProvider.shared
+            smbProvider.clearConnectionLocalState(connection.id)
+            TailnetPlatformService.onLocalSmbChanged()
+        } else if (connection.providerId == TAILNET_PEER_PROVIDER_ID) {
+            TailnetPlatformService.onServerConnectionStateChanged(connection.id)
+        } else if (session != null) {
             scope.launch {
                 withContext(NonCancellable) {
                     withTimeoutOrNull(5_000L) {
@@ -302,8 +387,10 @@ object ServerRepository {
             profileId = profileId,
             version = localVersion,
             servers = _uiState.value.connections.mapNotNull { connection ->
+                val provider = provider(connection)
+                if (provider?.syncsWithAccount == false) return@mapNotNull null
                 token(connection.credentialRef)
-                    ?.let { token -> provider(connection)?.tokenForAccount(token) ?: token }
+                    ?.let { token -> provider?.tokenForAccount(token) ?: token }
                     ?.takeIf { it.length <= MAX_ACCOUNT_TOKEN_LENGTH }
                     ?.let(connection::toSynced)
             },
@@ -371,7 +458,9 @@ object ServerRepository {
 
     private fun updateConnection(connectionId: String, transform: (ServerConnection) -> ServerConnection) {
         ensureLoaded()
-        val connections = _uiState.value.connections.map { if (it.id == connectionId) transform(it) else it }
+        val current = _uiState.value.connections
+        val connections = current.map { if (it.id == connectionId) transform(it) else it }
+        if (connections == current) return
         saveConnections(connections, invalidate = true)
     }
 
@@ -407,6 +496,11 @@ object ServerRepository {
             ServerStorage.read(syncKey(profileId))?.let { json.decodeFromString(ServerSyncState.serializer(), it) }
         }.getOrNull() ?: ServerSyncState()
 
+    internal fun tokenFor(connectionId: String): String? {
+        val connection = connection(connectionId) ?: return null
+        return token(connection.credentialRef)
+    }
+
     private fun token(ref: String): String? = synchronized(lock) {
         tokens[ref] ?: readCredential(ref)?.also { tokens[ref] = it }
     }
@@ -439,8 +533,15 @@ object ServerRepository {
     }
 
     private fun mergeLibraries(previous: List<ServerLibrary>, current: List<ServerLibrary>): List<ServerLibrary> {
-        val selection = previous.associate { it.id to it.selected }
-        return current.map { library -> library.copy(selected = selection[library.id] ?: true) }
+        val prevById = previous.associateBy { it.id }
+        return current.map { library ->
+            val prev = prevById[library.id]
+            if (prev != null) {
+                library.copy(selected = prev.selected, browseOnly = prev.browseOnly)
+            } else {
+                library
+            }
+        }
     }
 
     private const val MAX_ACCOUNT_TOKEN_LENGTH = 1024

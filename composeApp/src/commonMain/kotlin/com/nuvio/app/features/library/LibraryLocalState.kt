@@ -3,6 +3,7 @@ package com.nuvio.app.features.library
 import com.nuvio.app.features.library.sync.LibraryDeltaEvent
 import com.nuvio.app.features.library.sync.LibrarySyncKey
 import com.nuvio.app.features.library.sync.toLibrarySyncKey
+import com.nuvio.app.features.servers.ServerItemRef
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.Job
@@ -42,6 +43,8 @@ internal data class LibraryStateTransition(
 internal data class LibraryLocalMutation(
     val snapshot: LibraryLocalSnapshot,
     val affectedCount: Int,
+    val needsPersist: Boolean = affectedCount > 0,
+    val nonServerAffected: Boolean = false,
 )
 
 internal data class LibraryLocalToggleResult(
@@ -299,10 +302,12 @@ internal class LibraryLocalState {
     fun removeById(id: String): LibraryLocalMutation = synchronized(lock) {
         val removedEntries = itemsById
             .filterValues { item -> item.id == id }
+        var nonServerRemoved = false
         removedEntries.forEach { (key, item) ->
             itemsById.remove(key)
             pendingUpsertKeysByKey.remove(key)
             pendingDeleteKeysByKey[key] = item.toLibrarySyncKey()
+            if (!ServerItemRef.isServerId(item.id)) nonServerRemoved = true
         }
         val affectedCount = removedEntries.size
         if (affectedCount > 0) {
@@ -312,6 +317,7 @@ internal class LibraryLocalState {
         LibraryLocalMutation(
             snapshot = snapshotLocked(),
             affectedCount = affectedCount,
+            nonServerAffected = nonServerRemoved,
         )
     }
 
@@ -328,6 +334,126 @@ internal class LibraryLocalState {
         LibraryLocalMutation(
             snapshot = snapshotLocked(),
             affectedCount = affectedCount,
+            nonServerAffected = removedItem != null && !ServerItemRef.isServerId(removedItem.id),
+        )
+    }
+
+    /**
+     * Atomically replaces all device-local [LibraryItem] entries belonging to [connectionId]
+     * without queuing any cloud sync upserts or deletes.
+     */
+    fun replaceServerConnectionItems(
+        connectionId: String,
+        items: List<LibraryItem>,
+    ): LibraryLocalMutation = synchronized(lock) {
+        val incomingByKey = items.associateBy { libraryItemKey(it.id, it.type) }
+        val existingConnectionKeys = itemsById.entries
+            .filter { (_, item) -> ServerItemRef.parse(item.id)?.connectionId == connectionId }
+            .map { it.key }
+
+        var affectedCount = 0
+        var durableChangedCount = 0
+        for (existingKey in existingConnectionKeys) {
+            if (existingKey !in incomingByKey) {
+                itemsById.remove(existingKey)
+                pendingUpsertKeysByKey.remove(existingKey)
+                pendingDeleteKeysByKey.remove(existingKey)
+                affectedCount++
+                durableChangedCount++
+            }
+        }
+        for ((key, item) in incomingByKey) {
+            val existing = itemsById[key]
+            val withStatus = item.withLocalStatus(existing)
+            val nextItem = if (existing != null) {
+                withStatus.copy(savedAtEpochMs = existing.savedAtEpochMs)
+            } else {
+                withStatus
+            }
+            if (existing != nextItem) {
+                val durableChanged = existing == null ||
+                    existing.normalizedForDurableComparison() != nextItem.normalizedForDurableComparison()
+                itemsById[key] = nextItem
+                pendingUpsertKeysByKey.remove(key)
+                pendingDeleteKeysByKey.remove(key)
+                affectedCount++
+                if (durableChanged) {
+                    durableChangedCount++
+                }
+            }
+        }
+        if (affectedCount > 0) {
+            revision += 1L
+            contentRevision += 1L
+        }
+        LibraryLocalMutation(
+            snapshot = snapshotLocked(),
+            affectedCount = affectedCount,
+            needsPersist = durableChangedCount > 0,
+        )
+    }
+
+    /**
+     * Removes only device-local server items (`srv1:`) matching [shouldRemove].
+     * Manually saved non-server items are never touched and no cloud deletes are queued.
+     */
+    fun pruneServerItems(
+        shouldRemove: (ServerItemRef) -> Boolean,
+    ): LibraryLocalMutation = synchronized(lock) {
+        val keysToRemove = itemsById.entries.mapNotNull { (key, item) ->
+            val ref = ServerItemRef.parse(item.id) ?: return@mapNotNull null
+            key.takeIf { shouldRemove(ref) }
+        }
+        if (keysToRemove.isEmpty()) {
+            return@synchronized LibraryLocalMutation(
+                snapshot = snapshotLocked(),
+                affectedCount = 0,
+            )
+        }
+        for (key in keysToRemove) {
+            itemsById.remove(key)
+            pendingUpsertKeysByKey.remove(key)
+            pendingDeleteKeysByKey.remove(key)
+        }
+        revision += 1L
+        contentRevision += 1L
+        LibraryLocalMutation(
+            snapshot = snapshotLocked(),
+            affectedCount = keysToRemove.size,
+        )
+    }
+
+    fun serverItemCount(connectionId: String): Int = synchronized(lock) {
+        itemsById.values.count { item -> ServerItemRef.parse(item.id)?.connectionId == connectionId }
+    }
+
+    /**
+     * Removes all items from the local library state. Non-server items are queued for cloud delete
+     * while device-local server items (`srv1:`) are removed locally only.
+     */
+    fun clearAll(): LibraryLocalMutation = synchronized(lock) {
+        if (itemsById.isEmpty()) {
+            return@synchronized LibraryLocalMutation(
+                snapshot = snapshotLocked(),
+                affectedCount = 0,
+            )
+        }
+        val removedCount = itemsById.size
+        var nonServerRemoved = false
+        for ((key, item) in itemsById) {
+            pendingUpsertKeysByKey.remove(key)
+            if (!ServerItemRef.isServerId(item.id)) {
+                pendingDeleteKeysByKey[key] = item.toLibrarySyncKey()
+                nonServerRemoved = true
+            }
+        }
+        itemsById.clear()
+        revision += 1L
+        contentRevision += 1L
+        LibraryLocalMutation(
+            snapshot = snapshotLocked(),
+            affectedCount = removedCount,
+            nonServerAffected = nonServerRemoved,
         )
     }
 
@@ -436,6 +562,86 @@ internal class LibraryLocalState {
 
     private fun isContentCurrentLocked(snapshot: LibraryLocalSnapshot): Boolean =
         isCurrentLocked(snapshot.token) && contentRevision == snapshot.contentRevision
+
+    fun applyMariaDbItems(mergedItems: List<LibraryItem>): LibraryLocalMutation = synchronized(lock) {
+        val serverItems = itemsById.values.filter { ServerItemRef.isServerId(it.id) }
+        val next = LinkedHashMap<String, LibraryItem>(mergedItems.size + serverItems.size)
+        mergedItems.forEach { item ->
+            val key = libraryItemKey(item.id, item.type)
+            next[key] = item.withLocalStatus(itemsById[key])
+        }
+        serverItems.forEach { item ->
+            next[libraryItemKey(item.id, item.type)] = item
+        }
+        val changed = itemsById != next
+        if (changed) {
+            itemsById = next
+            contentRevision += 1L
+            revision += 1L
+        }
+        hasLoaded = true
+        isLoading = false
+        LibraryLocalMutation(
+            snapshot = snapshotLocked(),
+            affectedCount = if (changed) next.size else 0,
+            needsPersist = changed,
+        )
+    }
+
+    fun importBackupItems(
+        importedItems: List<LibraryItem>,
+        replace: Boolean,
+    ): LibraryLocalMutation = synchronized(lock) {
+        val next = if (replace) {
+            LinkedHashMap<String, LibraryItem>(importedItems.size)
+        } else {
+            LinkedHashMap(itemsById)
+        }
+        var affected = 0
+        var nonServerAffected = false
+        if (replace) {
+            for ((key, oldItem) in itemsById) {
+                pendingUpsertKeysByKey.remove(key)
+                if (!ServerItemRef.isServerId(oldItem.id)) {
+                    pendingDeleteKeysByKey[key] = oldItem.toLibrarySyncKey()
+                    nonServerAffected = true
+                }
+            }
+            affected += itemsById.size
+        }
+        for (item in importedItems) {
+            val key = libraryItemKey(item.id, item.type)
+            val existing = next[key]
+            val shouldWrite = existing == null || replace || item.savedAtEpochMs >= existing.savedAtEpochMs
+            if (shouldWrite) {
+                next[key] = item.withLocalStatus(existing)
+                if (!ServerItemRef.isServerId(item.id)) {
+                    pendingUpsertKeysByKey[key] = item.toLibrarySyncKey()
+                    pendingDeleteKeysByKey.remove(key)
+                    nonServerAffected = true
+                } else {
+                    pendingUpsertKeysByKey.remove(key)
+                    pendingDeleteKeysByKey.remove(key)
+                }
+                affected++
+            }
+        }
+        if (itemsById != next) {
+            itemsById = next
+            revision += 1L
+            contentRevision += 1L
+        } else if (affected > 0) {
+            revision += 1L
+        }
+        hasLoaded = true
+        isLoading = false
+        LibraryLocalMutation(
+            snapshot = snapshotLocked(),
+            affectedCount = affected,
+            needsPersist = affected > 0 || replace,
+            nonServerAffected = nonServerAffected,
+        )
+    }
 }
 
 private fun MutableMap<String, LibrarySyncKey>.filterToExistingItems(
@@ -454,3 +660,24 @@ private fun LibraryItem.withLocalStatus(existing: LibraryItem?): LibraryItem =
 
 internal fun libraryItemKey(id: String, type: String): String =
     "${type.trim().lowercase()}:${id.trim()}"
+
+private val EPHEMERAL_SMB_LOCAL_ART_REGEX = Regex("""^http://127\.0\.0\.1:\d+/smb/[^/]+/(.+)$""")
+private val EPHEMERAL_SMB_STATELESS_ART_REGEX = Regex("""^http://127\.0\.0\.1:\d+/smb-art/([^/?#]+)/([^/?#]+)(?:/[^?#]*)?(?:\?.*)?$""")
+
+internal fun normalizeEphemeralArtUrl(url: String?): String? {
+    if (url.isNullOrBlank()) return url
+    EPHEMERAL_SMB_STATELESS_ART_REGEX.matchEntire(url)?.let { match ->
+        return "smb-art://${match.groupValues[1]}/${match.groupValues[2]}"
+    }
+    val match = EPHEMERAL_SMB_LOCAL_ART_REGEX.matchEntire(url) ?: return url
+    return "smb-ephemeral://${match.groupValues[1]}"
+}
+
+private fun LibraryItem.normalizedForDurableComparison(): LibraryItem =
+    copy(
+        poster = normalizeEphemeralArtUrl(poster),
+        banner = normalizeEphemeralArtUrl(banner),
+        logo = normalizeEphemeralArtUrl(logo),
+        rawPosterUrl = normalizeEphemeralArtUrl(rawPosterUrl),
+        landscapePoster = normalizeEphemeralArtUrl(landscapePoster),
+    )

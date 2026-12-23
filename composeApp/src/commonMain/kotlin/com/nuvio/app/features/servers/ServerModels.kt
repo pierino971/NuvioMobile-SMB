@@ -28,6 +28,7 @@ data class ServerLibrary(
     val name: String,
     val kind: ServerMediaKind,
     val selected: Boolean = true,
+    val browseOnly: Boolean = false,
 ) {
     fun holds(kind: ServerMediaKind): Boolean =
         this.kind == kind || (this.kind == ServerMediaKind.MIXED && kind != ServerMediaKind.COLLECTION)
@@ -49,7 +50,10 @@ data class ServerConnection(
     val importWatchState: Boolean = false,
 ) {
     val selectedLibraries: List<ServerLibrary>
-        get() = libraries.filter { it.selected }
+        get() = libraries.filter { it.selected && !it.browseOnly }
+
+    val browseOnlyLibraries: List<ServerLibrary>
+        get() = libraries.filter { it.selected && it.browseOnly }
 
     fun selectedLibraries(kind: ServerMediaKind): List<ServerLibrary> =
         selectedLibraries.filter { it.holds(kind) }
@@ -200,6 +204,35 @@ data class ServerMediaFacts(
     }
 }
 
+data class ServerFileDetailEntry(
+    val fileName: String,
+    val relativePath: String,
+    val sizeBytes: Long? = null,
+    val lastModifiedEpochMs: Long? = null,
+    val qualityTags: List<String> = emptyList(),
+    val season: Int? = null,
+    val episode: Int? = null,
+    val episodeTitle: String? = null,
+    val sidecarSubtitles: List<String> = emptyList(),
+)
+
+data class ServerItemFileDetails(
+    val serverName: String,
+    val providerName: String,
+    val shareOrServerUrl: String,
+    val libraryName: String? = null,
+    val libraryKind: ServerMediaKind? = null,
+    val folderPaths: List<String> = emptyList(),
+    val displayTitle: String,
+    val parsedTitle: String? = null,
+    val parsedYear: Int? = null,
+    val externalIds: TrackingExternalIds = TrackingExternalIds(),
+    val tmdbMatched: Boolean? = null,
+    val localArtworkPaths: List<String> = emptyList(),
+    val files: List<ServerFileDetailEntry> = emptyList(),
+    val note: String? = null,
+)
+
 data class ServerPlaybackRequest(
     val target: ServerPlaybackTarget,
     val capabilities: ServerPlayerCapabilities,
@@ -276,4 +309,5 @@ enum class ServerFailure {
 class ServerException(
     val failure: ServerFailure,
     message: String? = null,
-) : Exception(message ?: failure.name)
+    cause: Throwable? = null,
+) : Exception(message ?: failure.name, cause)

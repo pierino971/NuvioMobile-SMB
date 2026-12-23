@@ -1028,8 +1028,46 @@ internal fun PlayerScreenRuntime.removeFailedStreamFromCache() {
  *   warmed-up results or may expire during playback.
  * Each failed URL is refreshed at most once.
  */
-internal fun PlayerScreenRuntime.tryRefreshExpiredLinkAfterError(message: String?): Boolean {
-    if (ServerStreams.isServerSourceId(activeProviderAddonId)) return retryServerSourceAfterError(message)
+internal fun PlayerScreenRuntime.handlePlaybackError(
+    message: String?,
+    resolvedAutoEngine: AndroidPlaybackEngine?,
+) {
+    if (message != null && tryRefreshExpiredLinkAfterError(message, resolvedAutoEngine)) {
+        return
+    }
+    finishPlaybackErrorAfterRefresh(message, resolvedAutoEngine)
+}
+
+internal fun PlayerScreenRuntime.finishPlaybackErrorAfterRefresh(
+    message: String?,
+    resolvedAutoEngine: AndroidPlaybackEngine?,
+) {
+    if (message != null && tryNextUsenetReleaseAfterError(message)) {
+        return
+    }
+    if (message != null && tryFallbackToNextSourceAfterError(message)) {
+        return
+    }
+    // Engine failover is decided here, driven by its own player setting;
+    // the engine's own decoder/MIME retries have already been tried.
+    if (message != null && maybeFailoverPlaybackEngine(resolvedAutoEngine)) {
+        return
+    }
+    errorMessage = message
+    if (message != null) {
+        scrubbingPositionMs = null
+        controlsVisible = !playerControlsLocked
+        removeFailedStreamFromCache()
+    }
+}
+
+internal fun PlayerScreenRuntime.tryRefreshExpiredLinkAfterError(
+    message: String?,
+    resolvedAutoEngine: AndroidPlaybackEngine? = null,
+): Boolean {
+    if (ServerStreams.isServerSourceId(activeProviderAddonId)) {
+        return retryServerSourceAfterError(message, resolvedAutoEngine)
+    }
     if (credentialRefreshJob?.isActive == true) return true
     val failedUrl = activeSourceUrl
     if (failedUrl.isBlank()) return false
@@ -1093,7 +1131,7 @@ internal fun PlayerScreenRuntime.tryRefreshExpiredLinkAfterError(message: String
 
             val candidate = refreshedStream
             if (candidate == null) {
-                showErrorUnlessSourceFallback(message)
+                finishPlaybackErrorAfterRefresh(message, resolvedAutoEngine)
                 return@launch
             }
             // Debrid links are always requested anew; a prepared or in-memory one may be the expired link.
@@ -1108,14 +1146,14 @@ internal fun PlayerScreenRuntime.tryRefreshExpiredLinkAfterError(message: String
             ) {
                 is DirectDebridPlayableResult.Success -> resolved.stream
                 else -> {
-                    showErrorUnlessSourceFallback(message)
+                    finishPlaybackErrorAfterRefresh(message, resolvedAutoEngine)
                     return@launch
                 }
             }
 
             val refreshedUrl = stream.playableDirectUrl
             if (refreshedUrl.isNullOrBlank() || refreshedUrl == failedUrl) {
-                showErrorUnlessSourceFallback(message)
+                finishPlaybackErrorAfterRefresh(message, resolvedAutoEngine)
                 return@launch
             }
 
@@ -1127,9 +1165,13 @@ internal fun PlayerScreenRuntime.tryRefreshExpiredLinkAfterError(message: String
     return true
 }
 
-private fun PlayerScreenRuntime.retryServerSourceAfterError(message: String?): Boolean {
+private fun PlayerScreenRuntime.retryServerSourceAfterError(
+    message: String?,
+    resolvedAutoEngine: AndroidPlaybackEngine?,
+): Boolean {
     if (credentialRefreshJob?.isActive == true) return true
     val failedUrl = activeSourceUrl
+    if (!ServerPlayback.canFallback(failedUrl)) return false
     if (credentialRefreshAttemptedSourceUrl == failedUrl) return false
     credentialRefreshAttemptedSourceUrl = failedUrl
     val savedPositionMs = playbackSnapshot.positionMs.coerceAtLeast(0L)
@@ -1137,8 +1179,7 @@ private fun PlayerScreenRuntime.retryServerSourceAfterError(message: String?): B
     credentialRefreshJob = scope.launch {
         val playback = ServerPlayback.fallback(failedUrl)
         if (playback == null) {
-            errorMessage = message
-            controlsVisible = !playerControlsLocked
+            finishPlaybackErrorAfterRefresh(message, resolvedAutoEngine)
             return@launch
         }
         externalSubtitles = playback.subtitles

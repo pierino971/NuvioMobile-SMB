@@ -1,0 +1,221 @@
+name: Build SMB & Tailscale Android Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Publish Android Full APKs to GitHub Releases
+        required: true
+        type: boolean
+        default: true
+      release_tag:
+        description: Optional release tag (defaults to v<version>-smb-<run>)
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: smb-android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  android:
+    name: Android Full APKs
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          lfs: false
+          persist-credentials: false
+
+      - name: Read Android version
+        shell: bash
+        run: |
+          set -euo pipefail
+          fallback="$(grep -E '^MARKETING_VERSION=' iosApp/Configuration/Version.xcconfig | head -n 1 | cut -d= -f2- | tr -d '\r' | xargs)"
+          raw_tag=""
+          if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            raw_tag="${GITHUB_REF_NAME}"
+          elif [[ -n "${{ inputs.release_tag }}" ]]; then
+            raw_tag="${{ inputs.release_tag }}"
+          fi
+          version="${raw_tag#v}"
+          version="${version#V}"
+          if [[ -z "${version}" || ! "${version}" =~ ^[0-9]+\.[0-9]+ ]]; then
+            version="${fallback}"
+          fi
+          if [[ -z "${version}" ]]; then
+            echo "Could not resolve Android version from tag or iosApp/Configuration/Version.xcconfig" >&2
+            exit 1
+          fi
+          base_code="$(grep -E '^CURRENT_PROJECT_VERSION=' iosApp/Configuration/Version.xcconfig | head -n 1 | cut -d= -f2- | tr -d '\r' | xargs)"
+          base_code="${base_code:-1}"
+          run_num="${GITHUB_RUN_NUMBER:-0}"
+          version_code=$((base_code + run_num))
+          echo "ANDROID_VERSION=${version}" >> "${GITHUB_ENV}"
+          echo "ANDROID_VERSION_CODE=${version_code}" >> "${GITHUB_ENV}"
+          echo "Building NuvioMobile-SMB Android full APKs version ${version} (versionCode=${version_code})"
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.4'
+          cache: false
+
+      - name: Build Android Tailscale native libraries
+        run: ./scripts/build-tailscale-bridge.sh android
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Configure Android properties and signing
+        shell: bash
+        env:
+          LOCAL_PROPERTIES_BASE64: ${{ secrets.NUVIO_LOCAL_PROPERTIES_BASE64 }}
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.NUVIO_RELEASE_KEYSTORE_BASE64 }}
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${LOCAL_PROPERTIES_BASE64}" ]]; then
+            printf '%s' "${LOCAL_PROPERTIES_BASE64}" | base64 --decode > local.properties
+            sed -i -E '/^[[:space:]]*(sdk\.dir|NUVIO_RELEASE_STORE_FILE)[[:space:]]*=/d' local.properties
+          elif [[ -n "${TMDB_API_KEY}" ]]; then
+            printf 'TMDB_API_KEY=%s\n' "${TMDB_API_KEY}" > local.properties
+          else
+            : > local.properties
+          fi
+
+          if [[ -n "${RELEASE_KEYSTORE_BASE64}" ]] && grep -Eq '^NUVIO_RELEASE_STORE_PASSWORD=.+' local.properties; then
+            keystore_path="${RUNNER_TEMP}/nuvio-release.jks"
+            printf '%s' "${RELEASE_KEYSTORE_BASE64}" | base64 --decode > "${keystore_path}"
+            printf '\nNUVIO_RELEASE_STORE_FILE=%s\n' "${keystore_path}" >> local.properties
+            echo "Configured Android release signing from repository secrets."
+          else
+            sed -i -E '/^[[:space:]]*NUVIO_RELEASE_(STORE_FILE|STORE_PASSWORD|KEY_ALIAS|KEY_PASSWORD)[[:space:]]*=/d' local.properties
+            keystore_path="${RUNNER_TEMP}/nuvio-smb-release.jks"
+            rm -f "${keystore_path}"
+            store_pass="nuvio-smb-signing"
+            keytool -genkeypair -v \
+              -keystore "${keystore_path}" \
+              -alias nuvio-smb \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 3650 \
+              -storepass "${store_pass}" \
+              -keypass "${store_pass}" \
+              -dname "CN=Nuvio SMB, O=Nuvio, C=US"
+            {
+              printf '\nNUVIO_RELEASE_STORE_FILE=%s\n' "${keystore_path}"
+              printf 'NUVIO_RELEASE_STORE_PASSWORD=%s\n' "${store_pass}"
+              printf 'NUVIO_RELEASE_KEY_ALIAS=nuvio-smb\n'
+              printf 'NUVIO_RELEASE_KEY_PASSWORD=%s\n' "${store_pass}"
+            } >> local.properties
+            echo "Generated ephemeral signing keystore for directly installable Android APKs."
+          fi
+
+      - name: Add swap space
+        run: |
+          set -euo pipefail
+          sudo fallocate -l 8G /mnt/nuvio-swapfile
+          sudo chmod 600 /mnt/nuvio-swapfile
+          sudo mkswap /mnt/nuvio-swapfile
+          sudo swapon /mnt/nuvio-swapfile
+          free -h
+
+      - name: Build Android full release APKs
+        run: |
+          set -o pipefail
+          log="${RUNNER_TEMP}/android-build.log"
+          gradle_cmd=(
+            ./gradlew :androidApp:assembleFullRelease
+            "-Pnuvio.android.distribution=full"
+            "-Pnuvio.app.versionName=${ANDROID_VERSION}"
+            "-Pnuvio.app.versionCode=${ANDROID_VERSION_CODE}"
+            "-Dorg.gradle.jvmargs=-Xmx7g -XX:MaxMetaspaceSize=1536m -Dfile.encoding=UTF-8"
+            "-Pkotlin.daemon.jvmargs=-Xmx3g"
+            --max-workers=2
+            --no-configuration-cache
+            --no-daemon
+            --stacktrace
+          )
+          if ! "${gradle_cmd[@]}" 2>&1 | tee "${log}"; then
+            if grep -Eq 'Plugin \[id: .*was not found|Could not resolve|Could not GET|Connection reset|Read timed out|502 |503 |504 ' "${log}"; then
+              echo "Transient Gradle repository error detected; retrying with --refresh-dependencies in 15s..."
+              sleep 15
+              "${gradle_cmd[@]}" --refresh-dependencies 2>&1 | tee "${log}"
+            else
+              exit 1
+            fi
+          fi
+
+      - name: Report Android build errors
+        if: failure()
+        run: |
+          log="${RUNNER_TEMP}/android-build.log"
+          [[ -f "${log}" ]] || exit 0
+          grep -E '^e: |error:|What went wrong|Plugin \[id:|Execution failed for task|OutOfMemory|Compilation error' "${log}" \
+            | awk '!seen[$0]++' \
+            | head -n 9 \
+            | while IFS= read -r line; do
+                echo "::error title=Android build::${line:0:900}"
+              done
+          echo "::group::Last 200 lines of Android build log"
+          tail -n 200 "${log}"
+          echo "::endgroup::"
+
+      - name: Upload Android build log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-build-log
+          path: ${{ runner.temp }}/android-build.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Collect Android APKs
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-android
+          mapfile -t apks < <(find androidApp/build/outputs/apk/full/release -maxdepth 1 -type f -name '*.apk' | sort)
+          if (( ${#apks[@]} == 0 )); then
+            echo "No release APKs were produced." >&2
+            exit 1
+          fi
+          cp "${apks[@]}" release-android/
+          ls -lh release-android/
+
+      - name: Upload Android APK artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: nuvio-smb-android-${{ env.ANDROID_VERSION }}
+          path: release-android/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish Android APKs and checksums to GitHub Release
+        if: github.ref_type == 'tag' || inputs.publish_release == true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(release-android/*.apk)
+          (cd release-android && sha256sum "${files[@]##*/}" > SHA256SUMS.txt)
+          cat release-android/SHA256SUMS.txt
+          ./scripts/publish-release-asset.sh release-android/*.apk release-android/SHA256SUMS.txt

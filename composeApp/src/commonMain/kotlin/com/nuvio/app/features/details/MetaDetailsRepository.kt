@@ -85,6 +85,10 @@ object MetaDetailsRepository {
         cachedMetaByRequestKey.size
     }
 
+    internal fun putCachedMetaForTest(type: String, id: String, meta: MetaDetails) {
+        putCachedMeta("$type:$id", CachedMetaEntry(baseMeta = meta))
+    }
+
     fun load(type: String, id: String) {
         log.d { "load() called — type=$type id=$id" }
         val requestKey = "$type:$id"
@@ -236,11 +240,18 @@ object MetaDetailsRepository {
         _uiState.value = MetaDetailsUiState()
     }
 
-    suspend fun fetch(type: String, id: String, cacheResult: Boolean = true): MetaDetails? {
+    suspend fun fetch(
+        type: String,
+        id: String,
+        cacheResult: Boolean = true,
+        allowColdServerIndex: Boolean = true,
+    ): MetaDetails? {
         val requestKey = "$type:$id"
         getCachedMeta(requestKey)?.let { return it.baseMeta }
         ServerItemRef.parse(id)?.let { ref ->
-            return runCatching { ServerCatalog.details(ref).meta }
+            return runCatching {
+                ServerCatalog.details(ref, allowColdSmbIndex = allowColdServerIndex)?.meta
+            }
                 .onFailure { if (it is CancellationException) throw it }
                 .getOrNull()
                 ?.also { if (cacheResult) putCachedMeta(requestKey, CachedMetaEntry(baseMeta = it)) }

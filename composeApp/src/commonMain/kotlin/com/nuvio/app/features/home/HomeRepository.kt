@@ -320,7 +320,12 @@ object HomeRepository {
 
     private suspend fun HomeCatalogDefinition.toServerSection(connectionId: String): HomeCatalogSection {
         val target = CatalogTarget.Server(connectionId, catalogId, type)
-        val page = ServerCatalog.page(target, skip = 0, limit = HOME_CATALOG_PREVIEW_FETCH_LIMIT)
+        val page = ServerCatalog.page(
+            target,
+            skip = 0,
+            limit = HOME_CATALOG_PREVIEW_FETCH_LIMIT,
+            allowColdSmbIndex = false,
+        )
         return HomeCatalogSection(
             key = key,
             title = defaultTitle,

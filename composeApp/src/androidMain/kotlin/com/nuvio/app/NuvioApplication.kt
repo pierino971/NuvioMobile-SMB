@@ -23,6 +23,9 @@ import com.nuvio.app.features.details.MetaDetailsRepository
 import com.nuvio.app.features.home.HomeHeroMetaRepository
 import com.nuvio.app.features.servers.plex.PlexArtworkInterceptor
 import com.nuvio.app.features.servers.silo.SiloArtworkInterceptor
+import com.nuvio.app.features.servers.smb.SmbArtworkInterceptor
+import com.nuvio.app.features.servers.smb.SmbIndexStorage
+import com.nuvio.app.features.servers.smb.SmbProvider
 import com.nuvio.app.features.settings.clearCustomBrandLogoCache
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
@@ -41,6 +44,7 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory {
         AndroidPlatformCapabilities.initialize(this)
         AppDiagnosticsPlatform.initialize(this)
         AppDiagnostics.install()
+        SmbIndexStorage.initialize(this)
     }
 
     override fun onTrimMemory(level: Int) {
@@ -55,6 +59,7 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory {
             level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
         ) {
             runCatching { HomeHeroMetaRepository.clearMemoryCache() }
+            runCatching { SmbProvider.shared.evictMemoryIndexes() }
             runCatching { clearCustomBrandLogoCache() }
         }
     }
@@ -64,6 +69,7 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory {
         runCatching { SingletonImageLoader.get(this).memoryCache?.clear() }
         runCatching { MetaDetailsRepository.clearMemoryCache() }
         runCatching { HomeHeroMetaRepository.clearMemoryCache() }
+        runCatching { SmbProvider.shared.evictMemoryIndexes() }
         runCatching { clearCustomBrandLogoCache() }
     }
 
@@ -90,6 +96,7 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory {
                 add(CustomPosterFallbackInterceptor())
                 add(PlexArtworkInterceptor())
                 add(SiloArtworkInterceptor())
+                add(SmbArtworkInterceptor())
                 add(SvgDecoder.Factory())
                 add(
                     KtorNetworkFetcherFactory(

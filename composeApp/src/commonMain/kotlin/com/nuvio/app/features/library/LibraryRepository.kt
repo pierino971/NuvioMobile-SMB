@@ -15,6 +15,7 @@ import com.nuvio.app.features.library.sync.librarySnapshotPageSize
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.core.poster.CustomPosterUrlRepository
 import com.nuvio.app.features.servers.ServerItemRef
+import com.nuvio.app.features.servers.smb.SmbFilenameParser
 import com.nuvio.app.features.tracking.TrackingLibraryProvider
 import com.nuvio.app.features.tracking.TrackingLibraryTab
 import com.nuvio.app.features.tracking.TrackingListStatus
@@ -41,14 +42,18 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import nuvio.composeapp.generated.resources.Res
+import nuvio.composeapp.generated.resources.library_other
 import nuvio.composeapp.generated.resources.library_server_title_unsupported
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.getString
@@ -61,6 +66,9 @@ object LibraryRepository {
 
     private val _uiState = MutableStateFlow(LibraryUiState())
     val uiState: StateFlow<LibraryUiState> = _uiState.asStateFlow()
+
+    private val _localMutationEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 16)
+    internal val localMutationEvents: SharedFlow<Unit> = _localMutationEvents.asSharedFlow()
 
     private val localState = LibraryLocalState()
     private val _localSnapshots = MutableStateFlow(localState.snapshot())
@@ -184,10 +192,10 @@ object LibraryRepository {
     }
 
     private fun completeLoadFromDisk(token: LibraryProfileToken): Boolean {
-        val payload = LibraryStorage.loadPayload(token.profileId).orEmpty().trim()
-        val storedPayload = if (payload.isNotEmpty()) {
-            LibraryStoragePayloadCodec.decode(payload)
-        } else {
+        val storedPayload = try {
+            LibraryStorage.loadStoredPayload(token.profileId)
+        } catch (err: Throwable) {
+            log.w(err) { "Failed to load library from disk for profile=${token.profileId}" }
             StoredLibraryPayload()
         }
 
@@ -350,8 +358,18 @@ object LibraryRepository {
         }
         persist(result.snapshot)
         publish()
+        if (!ServerItemRef.isServerId(item.id)) {
+            _localMutationEvents.tryEmit(Unit)
+        }
         pushToServer(result.snapshot)
         return TrackingMembershipApplyResult(addedStatus = initialStatus.takeIf { result.isSaved })
+    }
+
+    fun toggleLocalSaved(item: LibraryItem) {
+        ensureLoaded()
+        withAddonLibraryEvent(item.id, item.type) {
+            toggleLocalSavedInternal(item)
+        }
     }
 
     private fun initialStatus(item: LibraryItem): TrackingListStatus =
@@ -370,7 +388,75 @@ object LibraryRepository {
         }
         persist(snapshot)
         publish()
+        if (!ServerItemRef.isServerId(item.id)) {
+            _localMutationEvents.tryEmit(Unit)
+        }
         pushToServer(snapshot)
+    }
+
+    internal fun syncServerConnectionItems(connectionId: String, items: List<LibraryItem>) {
+        ensureLoaded()
+        val result = localState.replaceServerConnectionItems(connectionId, items)
+        if (result.affectedCount > 0) {
+            log.i {
+                "Synced device-local server items connection=$connectionId " +
+                    "count=${items.size} affected=${result.affectedCount} persist=${result.needsPersist} " +
+                    "profile=${result.snapshot.token.profileId}"
+            }
+            if (result.needsPersist) {
+                persist(result.snapshot)
+            }
+            publish()
+        }
+    }
+
+    internal fun removeServerConnectionItems(connectionId: String) {
+        syncServerConnectionItems(connectionId, emptyList())
+    }
+
+    /**
+     * Removes orphaned or stale device-local server items (`srv1:`) matching [shouldRemove]
+     * without touching manually saved titles or queuing cloud deletes.
+     */
+    internal fun pruneServerItems(shouldRemove: (ServerItemRef) -> Boolean): Int {
+        ensureLoaded()
+        val result = localState.pruneServerItems(shouldRemove)
+        if (result.affectedCount > 0) {
+            log.i {
+                "Pruned orphaned server library items count=${result.affectedCount} profile=${result.snapshot.token.profileId}"
+            }
+            persist(result.snapshot)
+            publish()
+        }
+        return result.affectedCount
+    }
+
+    internal fun serverItemCount(connectionId: String): Int {
+        ensureLoaded()
+        return localState.serverItemCount(connectionId)
+    }
+
+    /**
+     * Removes all saved items from the local library state (including auto-added server titles),
+     * persists, publishes, and schedules cloud deletes for non-server items.
+     */
+    fun clearAllLocalItems(): Int {
+        ensureLoaded()
+        val result = localState.clearAll()
+        if (result.affectedCount > 0) {
+            log.i {
+                "Cleared all local library items count=${result.affectedCount} profile=${result.snapshot.token.profileId}"
+            }
+            persist(result.snapshot)
+            publish()
+            if (result.nonServerAffected) {
+                _localMutationEvents.tryEmit(Unit)
+            }
+            if (result.snapshot.hasPendingPush) {
+                pushToServer(result.snapshot)
+            }
+        }
+        return result.affectedCount
     }
 
     fun remove(id: String) {
@@ -387,6 +473,9 @@ object LibraryRepository {
             }
             persist(result.snapshot)
             publish()
+            if (result.nonServerAffected) {
+                _localMutationEvents.tryEmit(Unit)
+            }
             pushToServer(result.snapshot)
         }
     }
@@ -400,12 +489,23 @@ object LibraryRepository {
             }
             persist(result.snapshot)
             publish()
+            if (result.nonServerAffected) {
+                _localMutationEvents.tryEmit(Unit)
+            }
             pushToServer(result.snapshot)
         }
     }
 
     fun isSaved(id: String, type: String? = null): Boolean {
         ensureLoaded()
+
+        if (ServerItemRef.isServerId(id)) {
+            return if (type != null) {
+                localState.contains(id, type)
+            } else {
+                localState.containsId(id)
+            }
+        }
 
         activeLibraryProvider()?.let { provider -> return provider.contains(id, type) }
 
@@ -427,6 +527,10 @@ object LibraryRepository {
 
     fun savedItem(id: String): LibraryItem? {
         ensureLoaded()
+
+        if (ServerItemRef.isServerId(id)) {
+            return localState.findById(id)
+        }
 
         activeLibraryProvider()?.let { provider -> return provider.find(id) }
 
@@ -696,6 +800,55 @@ object LibraryRepository {
         pushJob.start()
     }
 
+    internal fun exportForMariaDb(profileId: Int): List<LibraryItem> {
+        ensureLoaded()
+        if (localState.snapshot().token.profileId != profileId) {
+            loadFromDisk(profileId)
+        }
+        return localState.snapshot().items.filterNot { ServerItemRef.isServerId(it.id) }
+    }
+
+    internal fun applyMariaDbItems(profileId: Int, mergedItems: List<LibraryItem>) {
+        ensureLoaded()
+        if (localState.snapshot().token.profileId != profileId) {
+            loadFromDisk(profileId)
+        }
+        val result = localState.applyMariaDbItems(mergedItems)
+        if (result.needsPersist) {
+            persist(result.snapshot)
+            publish()
+        }
+    }
+
+    internal fun exportAllLocalItems(profileId: Int = ProfileRepository.activeProfileId): List<LibraryItem> {
+        ensureLoaded()
+        if (localState.snapshot().token.profileId != profileId) {
+            loadFromDisk(profileId)
+        }
+        return localState.snapshot().items
+    }
+
+    internal fun importBackupItems(
+        items: List<LibraryItem>,
+        replace: Boolean,
+        profileId: Int = ProfileRepository.activeProfileId,
+    ): Int {
+        ensureLoaded()
+        if (localState.snapshot().token.profileId != profileId) {
+            loadFromDisk(profileId)
+        }
+        val result = localState.importBackupItems(items, replace)
+        if (result.needsPersist) {
+            persist(result.snapshot)
+        }
+        publish()
+        if (result.nonServerAffected) {
+            _localMutationEvents.tryEmit(Unit)
+            pushToServer(result.snapshot)
+        }
+        return items.size
+    }
+
     private fun publish() {
         val localSnapshot = localState.snapshot()
         localState.runIfCurrent(localSnapshot) {
@@ -704,11 +857,16 @@ object LibraryRepository {
         val sourceMode = effectiveLibrarySourceMode()
         activeLibraryProvider(sourceMode)?.let { provider ->
             val providerSnapshot = provider.snapshot()
+            val localServerItems = localSnapshot.items
+                .filter { ServerItemRef.isServerId(it.id) }
+                .sortedByDescending { it.savedAtEpochMs }
+            val mergedItems = mergeProviderAndLocalServerItems(providerSnapshot.items, localServerItems)
+            val mergedSections = mergeProviderAndLocalServerSections(providerSnapshot.sections, localServerItems)
             val newUiState = LibraryUiState(
                 sourceMode = sourceMode,
-                items = providerSnapshot.items,
-                sections = providerSnapshot.sections,
-                isLoaded = providerSnapshot.hasLoaded,
+                items = mergedItems,
+                sections = mergedSections,
+                isLoaded = providerSnapshot.hasLoaded || localServerItems.isNotEmpty(),
                 isLoading = providerSnapshot.isLoading,
                 errorMessage = providerSnapshot.errorMessage,
             )
@@ -718,8 +876,9 @@ object LibraryRepository {
             return
         }
 
-        val items = localSnapshot.items
-            .sortedByDescending { it.savedAtEpochMs }
+        val items = deduplicateServerLibraryItems(
+            localSnapshot.items.sortedByDescending { it.savedAtEpochMs },
+        )
         val sections = localLibraryStatusSections(items)
 
         val newUiState = LibraryUiState(
@@ -736,14 +895,22 @@ object LibraryRepository {
     }
 
     private fun persist(snapshot: LibraryLocalSnapshot) {
-        val payload = LibraryStoragePayloadCodec.encode(snapshot)
+        val storedPayload = try {
+            LibraryStoragePayloadCodec.toStoredPayload(snapshot)
+        } catch (err: Throwable) {
+            log.w(err) { "Failed to prepare library payload for persistence profile=${snapshot.token.profileId}" }
+            return
+        }
         synchronized(persistenceLock) {
             val profileId = snapshot.token.profileId
             val lastPersistedRevision = lastPersistedRevisionByProfile[profileId] ?: Long.MIN_VALUE
             if (snapshot.revision <= lastPersistedRevision) return@synchronized
-            localState.runIfCurrent(snapshot) {
-                LibraryStorage.savePayload(profileId, payload)
+            if (!localState.isCurrent(snapshot.token)) return@synchronized
+            try {
+                LibraryStorage.saveStoredPayload(profileId, storedPayload)
                 lastPersistedRevisionByProfile[profileId] = snapshot.revision
+            } catch (err: Throwable) {
+                log.w(err) { "Failed to persist library snapshot profile=$profileId revision=${snapshot.revision}" }
             }
         }
     }
@@ -799,8 +966,171 @@ object LibraryRepository {
         sourceMode.providerId?.let(TrackingProviderRegistry::libraryProvider)
 }
 
+internal fun mergeProviderAndLocalServerItems(
+    providerItems: List<LibraryItem>,
+    localServerItems: List<LibraryItem>,
+): List<LibraryItem> {
+    if (localServerItems.isEmpty()) return providerItems
+    val dedupedServerItems = deduplicateServerLibraryItems(localServerItems)
+    val existingKeys = providerItems.mapTo(mutableSetOf()) { libraryItemKey(it.id, it.type) }
+    val extras = dedupedServerItems.filterNot { libraryItemKey(it.id, it.type) in existingKeys }
+    return if (extras.isEmpty()) providerItems else providerItems + extras
+}
+
+internal fun deduplicateServerLibraryItems(items: List<LibraryItem>): List<LibraryItem> {
+    if (items.size <= 1) return items
+    fun richnessScore(item: LibraryItem): Int =
+        (if (!item.poster.isNullOrBlank()) 4 else 0) +
+            (if (!item.banner.isNullOrBlank()) 2 else 0) +
+            (if (item.tmdbId != null) 2 else 0) +
+            (if (!item.imdbId.isNullOrBlank()) 2 else 0) +
+            (if (!item.description.isNullOrBlank()) 1 else 0)
+
+    fun isSeriesType(type: String): Boolean {
+        val t = type.trim().lowercase()
+        return t == "series" || t == "tv" || t == "show"
+    }
+
+    fun sameServerLogicalItem(a: LibraryItem, b: LibraryItem): Boolean {
+        val aSeries = isSeriesType(a.type)
+        val bSeries = isSeriesType(b.type)
+        if (aSeries != bSeries) return false
+        if (!aSeries && !a.type.trim().equals(b.type.trim(), ignoreCase = true)) return false
+        if (a.tmdbId != null && b.tmdbId != null && a.tmdbId != b.tmdbId) return false
+        if (!a.imdbId.isNullOrBlank() && !b.imdbId.isNullOrBlank() && !a.imdbId.equals(b.imdbId, ignoreCase = true)) {
+            return false
+        }
+        if ((a.tmdbId != null && a.tmdbId == b.tmdbId) ||
+            (!a.imdbId.isNullOrBlank() && a.imdbId.equals(b.imdbId, ignoreCase = true))
+        ) {
+            return true
+        }
+        if (aSeries) {
+            val normA = SmbFilenameParser.normalizeSeriesTitleKey(a.name)
+            val normB = SmbFilenameParser.normalizeSeriesTitleKey(b.name)
+            if (normA.isNotEmpty() && normA == normB) return true
+        }
+        return false
+    }
+
+    fun typeBucket(type: String): String =
+        if (isSeriesType(type)) "series" else type.trim().lowercase()
+
+    val result = ArrayList<LibraryItem>(items.size)
+    val byTmdb = HashMap<Pair<String, Int>, MutableList<Int>>()
+    val byImdb = HashMap<Pair<String, String>, MutableList<Int>>()
+    val bySeriesTitle = HashMap<String, MutableList<Int>>()
+
+    fun indexItem(idx: Int, item: LibraryItem) {
+        val bucket = typeBucket(item.type)
+        item.tmdbId?.let { tmdb ->
+            val list = byTmdb.getOrPut(bucket to tmdb) { mutableListOf() }
+            if (idx !in list) list += idx
+        }
+        item.imdbId?.trim()?.takeIf { it.isNotEmpty() }?.lowercase()?.let { imdb ->
+            val list = byImdb.getOrPut(bucket to imdb) { mutableListOf() }
+            if (idx !in list) list += idx
+        }
+        if (isSeriesType(item.type)) {
+            val norm = SmbFilenameParser.normalizeSeriesTitleKey(item.name)
+            if (norm.isNotEmpty()) {
+                val list = bySeriesTitle.getOrPut(norm) { mutableListOf() }
+                if (idx !in list) list += idx
+            }
+        }
+    }
+
+    for (item in items) {
+        if (!ServerItemRef.isServerId(item.id)) {
+            result += item
+            continue
+        }
+        val bucket = typeBucket(item.type)
+        var matchIdx = Int.MAX_VALUE
+        fun considerCandidates(candidates: List<Int>?) {
+            if (candidates == null) return
+            for (idx in candidates) {
+                if (idx < matchIdx && sameServerLogicalItem(result[idx], item)) {
+                    matchIdx = idx
+                }
+            }
+        }
+        item.tmdbId?.let { considerCandidates(byTmdb[bucket to it]) }
+        item.imdbId?.trim()?.takeIf { it.isNotEmpty() }?.lowercase()?.let { considerCandidates(byImdb[bucket to it]) }
+        if (isSeriesType(item.type)) {
+            val norm = SmbFilenameParser.normalizeSeriesTitleKey(item.name)
+            if (norm.isNotEmpty()) considerCandidates(bySeriesTitle[norm])
+        }
+
+        if (matchIdx == Int.MAX_VALUE) {
+            val newIdx = result.size
+            result += item
+            indexItem(newIdx, item)
+        } else {
+            val existing = result[matchIdx]
+            val existingScore = richnessScore(existing)
+            val candidateScore = richnessScore(item)
+            if (candidateScore > existingScore || (candidateScore == existingScore && item.savedAtEpochMs > existing.savedAtEpochMs)) {
+                result[matchIdx] = item
+                indexItem(matchIdx, item)
+            }
+        }
+    }
+    return result
+}
+
+internal fun mergeProviderAndLocalServerSections(
+    providerSections: List<LibrarySection>,
+    localServerItems: List<LibraryItem>,
+): List<LibrarySection> {
+    if (localServerItems.isEmpty()) return providerSections
+    val byType = localServerItems.groupBy { it.type }
+    val consumedTypes = mutableSetOf<String>()
+    val updated = providerSections.map { section ->
+        val matching = byType[section.type]
+        if (matching.isNullOrEmpty()) {
+            section
+        } else {
+            consumedTypes += section.type
+            section.copy(items = mergeProviderAndLocalServerItems(section.items, matching))
+        }
+    }
+    val extraSections = byType
+        .filterKeys { it !in consumedTypes }
+        .map { (type, items) ->
+            LibrarySection(
+                type = type,
+                displayTitle = type.toLibraryDisplayTitle(),
+                items = deduplicateServerLibraryItems(items.sortedByDescending { it.savedAtEpochMs }),
+            )
+        }
+        .sortedBy { it.displayTitle }
+    return updated + extraSections
+}
+
 private val LibraryItem.isServerItem: Boolean
     get() = ServerItemRef.isServerId(id)
+
+private const val DEFAULT_LIBRARY_OTHER_TITLE = "Other"
+
+internal fun String.toLibraryDisplayTitle(): String {
+    val normalized = trim()
+    if (normalized.isBlank()) return localizedLibraryOtherTitle()
+
+    return normalized
+        .split('-', '_', ' ')
+        .filter { it.isNotBlank() }
+        .joinToString(" ") { token ->
+            token.lowercase().replaceFirstChar { char -> char.uppercase() }
+        }
+        .ifBlank { localizedLibraryOtherTitle() }
+}
+
+private fun localizedLibraryOtherTitle(): String =
+    localizedStringOrDefault(
+        resource = Res.string.library_other,
+        fallback = DEFAULT_LIBRARY_OTHER_TITLE,
+    )
 
 internal fun libraryTabsWithLocal(providerTabs: List<TrackingLibraryTab>): List<TrackingLibraryTab> =
     localLibraryStatusTabs() + providerTabs

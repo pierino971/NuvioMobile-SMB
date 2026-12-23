@@ -4,7 +4,11 @@ import com.nuvio.app.features.servers.emby.EmbyProvider
 import com.nuvio.app.features.servers.jellyfin.JellyfinProvider
 import com.nuvio.app.features.servers.plex.PlexProvider
 import com.nuvio.app.features.servers.silo.SiloProvider
+import com.nuvio.app.features.servers.smb.SmbPlatformBackend
+import com.nuvio.app.features.servers.smb.SmbProvider
+import com.nuvio.app.features.servers.tailscale.TailnetPlatformService
 import com.nuvio.app.features.tracking.TrackingExternalIds
+import kotlinx.coroutines.CancellationException
 
 enum class ServerCapability {
     SEARCH,
@@ -35,6 +39,13 @@ interface ServerProvider {
 
     suspend fun candidates(session: ServerSession, itemId: String): List<ServerCandidate>
 
+    suspend fun fileDetails(
+        session: ServerSession,
+        itemId: String,
+        season: Int? = null,
+        episode: Int? = null,
+    ): ServerItemFileDetails? = null
+
     suspend fun preparePlayback(session: ServerSession, request: ServerPlaybackRequest): ServerPlaybackSession
 
     suspend fun report(session: ServerSession, playback: ServerPlaybackSession, event: ServerPlaybackEvent) = Unit
@@ -51,6 +62,25 @@ interface ServerProvider {
      * Throws [ServerFailure.AUTH_REQUIRED] once the server has ended the sign-in.
      */
     suspend fun renewToken(session: ServerSession, failure: ServerException?): String? = null
+
+    val syncsWithAccount: Boolean
+        get() = true
+
+    val supportsManualAdd: Boolean
+        get() = true
+
+    val preservesLibrarySelectionOnReconnect: Boolean
+        get() = true
+
+    fun updateLibrarySelection(
+        libraries: List<ServerLibrary>,
+        libraryId: String,
+        selected: Boolean,
+    ): List<ServerLibrary> = libraries.map {
+        if (it.id == libraryId) it.copy(selected = selected) else it
+    }
+
+    fun catalogVersion(connectionId: String): Long = 0L
 
     /** The copy of [token] uploaded to the Nuvio account. */
     fun tokenForAccount(token: String): String = token
@@ -121,10 +151,86 @@ data class ServerEpisode(
 
 fun ServerProvider.supports(capability: ServerCapability): Boolean = capability in capabilities
 
+internal suspend fun ServerProvider.fileDetailsFromCandidates(
+    session: ServerSession,
+    itemId: String,
+    season: Int? = null,
+    episode: Int? = null,
+): ServerItemFileDetails? {
+    val resolvedItemId = if (season != null && episode != null) {
+        try {
+            findEpisode(session, itemId, season, episode)?.itemId ?: itemId
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            itemId
+        }
+    } else {
+        itemId
+    }
+    val itemDetails = try {
+        details(session, itemId)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Throwable) {
+        null
+    }
+    val items = try {
+        candidates(session, resolvedItemId)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Throwable) {
+        emptyList()
+    }
+    if (items.isEmpty() && itemDetails == null) return null
+    val files = items.map { candidate ->
+        val rawPath = candidate.filename?.takeIf { it.isNotBlank() }
+            ?: candidate.target.mediaSourceId?.takeIf { it.isNotBlank() }
+            ?: candidate.title
+        val fileName = rawPath.replace('\\', '/').substringAfterLast('/').ifBlank { candidate.title }
+        ServerFileDetailEntry(
+            fileName = fileName,
+            relativePath = rawPath,
+            sizeBytes = candidate.sizeBytes,
+            qualityTags = candidate.description
+                ?.split('·', '|', '\n')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() && it != fileName }
+                .orEmpty(),
+            season = season,
+            episode = episode,
+        )
+    }
+    val folders = files.mapNotNull { entry ->
+        val normalized = entry.relativePath.replace('\\', '/').trim('/')
+        if ('/' in normalized) normalized.substringBeforeLast('/') else null
+    }.distinct()
+    return ServerItemFileDetails(
+        serverName = session.connection.name,
+        providerName = displayName,
+        shareOrServerUrl = session.connection.address,
+        folderPaths = folders,
+        displayTitle = itemDetails?.meta?.name?.takeIf { it.isNotBlank() }
+            ?: items.firstOrNull()?.title
+            ?: itemId,
+        externalIds = itemDetails?.externalIds ?: TrackingExternalIds(),
+        tmdbMatched = itemDetails?.externalIds?.tmdb != null,
+        files = files,
+    )
+}
+
 private fun unsupported(): Nothing = throw ServerException(ServerFailure.UNSUPPORTED)
 
 internal object ServerProviders {
-    internal val registered: MutableList<ServerProvider> = mutableListOf(JellyfinProvider(), EmbyProvider(), PlexProvider(), SiloProvider())
+    internal val registered: MutableList<ServerProvider> = mutableListOf<ServerProvider>(
+        JellyfinProvider(),
+        EmbyProvider(),
+        PlexProvider(),
+        SiloProvider(),
+    ).apply {
+        if (SmbPlatformBackend.isSupported) add(SmbProvider.shared)
+        addAll(TailnetPlatformService.extraProviders())
+    }
 
     fun forId(id: String?): ServerProvider? = registered.firstOrNull { it.id == id }
 }

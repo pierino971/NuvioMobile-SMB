@@ -28,6 +28,8 @@ import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -46,6 +48,7 @@ import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -53,6 +56,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -62,6 +67,7 @@ import com.nuvio.app.core.ui.ScreenActivityEffect
 import com.nuvio.app.core.i18n.localizedByteUnit
 import com.nuvio.app.core.network.NetworkCondition
 import com.nuvio.app.core.network.NetworkStatusRepository
+import com.nuvio.app.core.diagnostics.AppDiagnostics
 import com.nuvio.app.core.ui.DisintegrationRequest
 import com.nuvio.app.core.ui.NuvioDropdownChip
 import com.nuvio.app.core.ui.NuvioDropdownOption
@@ -69,10 +75,13 @@ import com.nuvio.app.core.ui.NuvioNetworkOfflineCard
 import com.nuvio.app.core.ui.NuvioScreen
 import com.nuvio.app.core.ui.NuvioScreenHeader
 import com.nuvio.app.core.ui.NuvioShelfSection
+import com.nuvio.app.core.ui.NuvioStatusModal
+import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.core.ui.NuvioViewAllPillSize
 import com.nuvio.app.core.ui.ScopedDisintegrationTracker
 import com.nuvio.app.core.ui.SkeletonBlock
 import com.nuvio.app.core.ui.nuvioConsumePointerEvents
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.core.ui.shimmer
 import com.nuvio.app.core.ui.LocalVerticalBarPadding
 import com.nuvio.app.core.ui.nuvioHorizontalScrollBleed
@@ -85,7 +94,16 @@ import com.nuvio.app.features.debrid.DebridSettingsRepository
 import com.nuvio.app.features.home.HomeCatalogSection
 import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.home.components.HomeEmptyStateCard
+import com.nuvio.app.features.servers.ServerItemRef
+import com.nuvio.app.features.servers.ServerLibraryRef
+import com.nuvio.app.features.servers.ServerProviders
 import com.nuvio.app.features.servers.ServerRepository
+import com.nuvio.app.features.servers.message
+import com.nuvio.app.features.servers.smb.SmbIndexPhase
+import com.nuvio.app.features.servers.smb.SmbIndexProgress
+import com.nuvio.app.features.servers.smb.SmbProvider
+import com.nuvio.app.features.servers.tailscale.TailscaleConnectionState
+import com.nuvio.app.features.servers.tailscale.TailscaleRepository
 import com.nuvio.app.features.home.components.HomePosterCard
 import com.nuvio.app.features.home.components.HomeSkeletonRow
 import com.nuvio.app.features.home.components.posterGridColumnCountForWidth
@@ -96,10 +114,16 @@ import com.nuvio.app.features.watching.application.WatchingState
 import com.nuvio.app.core.poster.CustomPosterScreen
 import com.nuvio.app.core.poster.CustomPosterUrlRepository
 import com.nuvio.app.core.poster.withCustomPosterUrl
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import nuvio.composeapp.generated.resources.*
+import org.jetbrains.compose.resources.getString
 import org.jetbrains.compose.resources.stringResource
 
 @Composable
@@ -114,6 +138,7 @@ fun LibraryScreen(
     onCatalogClick: ((HomeCatalogSection) -> Unit)? = null,
     onPreviewClick: ((MetaPreview) -> Unit)? = null,
     onPreviewLongClick: ((MetaPreview) -> Unit)? = null,
+    onBrowseSmbFolder: ((connectionId: String, rootPath: String, folderName: String) -> Unit)? = null,
     onDownloadsClick: (() -> Unit)? = null,
     onCalendarClick: (() -> Unit)? = null,
     disintegrationRequest: DisintegrationRequest<String>? = null,
@@ -151,11 +176,62 @@ fun LibraryScreen(
         ServerRepository.uiState
     }.collectAsStateWithLifecycle()
     val hasServers = serversUiState.connections.any { it.enabled }
+    val browseOnlyFolders = remember(serversUiState.connections) {
+        serversUiState.connections
+            .filter { it.enabled }
+            .flatMap { conn -> conn.browseOnlyLibraries.map { lib -> ServerLibraryRef(conn, lib) } }
+    }
     var sourceModeName by rememberSaveable { mutableStateOf(LibraryViewMode.Saved.name) }
     val sourceMode = remember(sourceModeName, hasServers) {
         runCatching { LibraryViewMode.valueOf(sourceModeName) }.getOrDefault(LibraryViewMode.Saved)
             .takeUnless { it == LibraryViewMode.Servers && !hasServers }
             ?: LibraryViewMode.Saved
+    }
+    var isUpdatingAll by remember { mutableStateOf(false) }
+    var isCleaningLibrary by remember { mutableStateOf(false) }
+    var showCleanConfirm by remember { mutableStateOf(false) }
+    val smbProvider = remember {
+        (ServerProviders.forId(SmbProvider.ID) as? SmbProvider) ?: SmbProvider.shared
+    }
+    val isSmbIndexing by remember(smbProvider) {
+        smbProvider.progress.map { it.isNotEmpty() }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = smbProvider.progress.value.isNotEmpty())
+    val smbSummariesMap by smbProvider.summaries.collectAsStateWithLifecycle()
+    val smbIndexFailures by smbProvider.indexFailures.collectAsStateWithLifecycle()
+    val tailscaleUiState by TailscaleRepository.uiState.collectAsStateWithLifecycle()
+    val unifiedSummaryStats by produceState(
+        initialValue = UnifiedLibraryStats(),
+        key1 = uiState.items,
+        key2 = serversUiState.connections,
+        key3 = smbSummariesMap,
+    ) {
+        value = withContext(Dispatchers.Default) {
+            val enabledSmbIds = serversUiState.connections
+                .asSequence()
+                .filter { it.enabled && it.providerId == SmbProvider.ID }
+                .map { it.id }
+                .toSet()
+            val uniqueItems = uiState.items.distinctBy { libraryItemKey(it.id, it.type) }
+            val savedSmbConnectionIds = uniqueItems
+                .asSequence()
+                .mapNotNull { ServerItemRef.parse(it.id)?.connectionId }
+                .filter { it in enabledSmbIds }
+                .toSet()
+            val smbUnified = smbProvider.unifiedStatsFor(serversUiState.connections, savedSmbConnectionIds)
+            val movies = uniqueItems.count { it.type.equals("movie", ignoreCase = true) }
+            val series = uniqueItems.count {
+                it.type.equals("series", ignoreCase = true) ||
+                    it.type.equals("tv", ignoreCase = true) ||
+                    it.type.equals("show", ignoreCase = true)
+            }
+            UnifiedLibraryStats(
+                totalTitles = uniqueItems.size,
+                movieCount = movies,
+                seriesCount = series,
+                episodeCount = smbUnified.episodeCount,
+                fileCount = smbUnified.fileCount,
+            )
+        }
     }
     var serverShelves by remember { mutableStateOf<List<LibraryServerShelf>?>(null) }
     var serverShelvesRequest by remember { mutableStateOf(0) }
@@ -288,6 +364,31 @@ fun LibraryScreen(
         if (sourceMode == LibraryViewMode.Servers) serverShelves = loadServerShelves()
     }
 
+    val enabledSmbConfigSignature = remember(serversUiState.connections) {
+        serversUiState.connections
+            .filter { it.enabled && it.providerId == SmbProvider.ID }
+            .joinToString("|") { conn ->
+                "${conn.id}:${conn.selectedLibraries.joinToString(",") { it.id }}"
+            }
+    }
+    var lastSyncedSmbSignature by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(enabledSmbConfigSignature, tailscaleUiState.state) {
+        if (lastSyncedSmbSignature != enabledSmbConfigSignature) {
+            lastSyncedSmbSignature = enabledSmbConfigSignature
+            withContext(Dispatchers.Default) {
+                runCatching { smbProvider.syncAllEnabledConnectionsToSaved(autoIndexMissing = false) }
+                    .onFailure { err ->
+                        if (err is CancellationException) throw err
+                        AppDiagnostics.recordError("LibraryScreen", "SMB Saved sync failed: ${err.message}", err)
+                    }
+            }
+        }
+        if (sourceMode == LibraryViewMode.Servers && tailscaleUiState.state == TailscaleConnectionState.CONNECTED) {
+            serverShelvesRequest++
+        }
+    }
+
     ScreenActivityEffect(sourceMode, cloudSettings.cloudLibraryEnabled, cloudSettings.providerApiKeys) { screenActive ->
         if (screenActive && sourceMode == LibraryViewMode.Cloud) {
             CloudLibraryRepository.ensureLoaded()
@@ -406,7 +507,92 @@ fun LibraryScreen(
                             },
                             modifier = Modifier.padding(horizontal = 16.dp),
                         )
-                        Spacer(modifier = Modifier.height(6.dp))
+                        val actionsScrollState = rememberScrollState()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusProperties { canFocus = false }
+                                .horizontalScroll(actionsScrollState)
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (browseOnlyFolders.isNotEmpty() && onBrowseSmbFolder != null) {
+                                LibraryActionChip(
+                                    label = stringResource(Res.string.smb_bookshelf_open_action),
+                                    icon = Icons.Rounded.FolderOpen,
+                                    enabled = !isUpdatingAll && !isCleaningLibrary,
+                                    onClick = {
+                                        if (browseOnlyFolders.size == 1) {
+                                            val single = browseOnlyFolders.first()
+                                            onBrowseSmbFolder(single.connection.id, single.library.id, single.library.name)
+                                        } else {
+                                            sourceModeName = LibraryViewMode.Servers.name
+                                        }
+                                    },
+                                )
+                            }
+                            LibraryActionChip(
+                                label = stringResource(
+                                    if (isUpdatingAll) Res.string.library_action_updating else Res.string.library_action_update_all,
+                                ),
+                                icon = Icons.Rounded.Refresh,
+                                loading = isUpdatingAll,
+                                enabled = !isUpdatingAll && !isCleaningLibrary,
+                                onClick = {
+                                    if (isUpdatingAll || isCleaningLibrary) return@LibraryActionChip
+                                    isUpdatingAll = true
+                                    coroutineScope.launch {
+                                        try {
+                                            val result = withContext(Dispatchers.Default) {
+                                                updateAllLibrarySources()
+                                            }
+                                            serverShelvesRequest++
+                                            val msg = if (result.failedSources > 0) {
+                                                getString(Res.string.library_update_all_partial, result.failedSources)
+                                            } else {
+                                                getString(Res.string.library_update_all_done)
+                                            }
+                                            NuvioToastController.show(msg)
+                                        } catch (cancelled: CancellationException) {
+                                            throw cancelled
+                                        } catch (err: Throwable) {
+                                            AppDiagnostics.recordError(
+                                                "LibraryScreen",
+                                                "Update all library sources failed: ${err.message}",
+                                                err,
+                                            )
+                                            val detail = AppDiagnostics.userMessageFor(err, "Unknown error")
+                                            NuvioToastController.show(
+                                                getString(Res.string.library_update_failed, detail),
+                                                durationMillis = 4500L,
+                                            )
+                                        } finally {
+                                            isUpdatingAll = false
+                                        }
+                                    }
+                                },
+                            )
+                            LibraryActionChip(
+                                label = stringResource(Res.string.library_action_clean),
+                                icon = Icons.Rounded.DeleteSweep,
+                                loading = isCleaningLibrary,
+                                enabled = !isUpdatingAll && !isCleaningLibrary,
+                                onClick = { showCleanConfirm = true },
+                            )
+                        }
+                        LibrarySmbProgressBanner(
+                            isUpdatingAll = isUpdatingAll,
+                            smbProvider = smbProvider,
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                        if (sourceMode == LibraryViewMode.Saved && unifiedSummaryStats.totalTitles > 0) {
+                            LibraryUnifiedStatsStrip(
+                                stats = unifiedSummaryStats,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(2.dp))
                     }
                 }
             }
@@ -446,11 +632,13 @@ fun LibraryScreen(
             } else if (sourceMode == LibraryViewMode.Servers) {
                 serverLibraryContent(
                     shelves = serverShelves,
+                    browseOnlyFolders = browseOnlyFolders,
                     watchedKeys = watchedUiState.watchedKeys,
                     fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
                     onCatalogClick = onCatalogClick,
                     onPosterClick = onPreviewClick,
                     onPosterLongClick = onPreviewLongClick,
+                    onBrowseSmbFolder = onBrowseSmbFolder,
                     onRetry = { serverShelvesRequest++ },
                 )
             } else {
@@ -493,22 +681,73 @@ fun LibraryScreen(
                     }
 
                     uiState.sections.isEmpty() -> {
-                        item {
-                            HomeEmptyStateCard(
-                                modifier = Modifier.padding(horizontal = 16.dp),
-                                title = when (uiState.sourceMode) {
-                                    LibrarySourceMode.LOCAL -> stringResource(Res.string.library_empty_title)
-                                    LibrarySourceMode.TRAKT -> stringResource(Res.string.library_trakt_empty_title)
-                                    LibrarySourceMode.SIMKL -> stringResource(Res.string.library_simkl_empty_title)
-                                    LibrarySourceMode.MDBLIST -> stringResource(Res.string.library_mdblist_empty_title)
-                                },
-                                message = when (uiState.sourceMode) {
-                                    LibrarySourceMode.LOCAL -> stringResource(Res.string.library_empty_message)
-                                    LibrarySourceMode.TRAKT -> stringResource(Res.string.library_trakt_empty_message)
-                                    LibrarySourceMode.SIMKL -> stringResource(Res.string.library_simkl_empty_message)
-                                    LibrarySourceMode.MDBLIST -> stringResource(Res.string.library_mdblist_empty_message)
-                                },
-                            )
+                        val firstSmbFailure = serversUiState.connections
+                            .firstOrNull { it.enabled && it.id in smbIndexFailures }
+                            ?.let { it to smbIndexFailures[it.id] }
+                        when {
+                            isSmbIndexing && uiState.sourceMode == LibrarySourceMode.LOCAL -> {
+                                if (displaySettings.layoutMode == LibraryLayoutMode.VERTICAL) {
+                                    libraryVerticalSkeletonItems(gridColumns)
+                                } else {
+                                    items(3) { HomeSkeletonRow(horizontalPadding = 16.dp) }
+                                }
+                            }
+                            firstSmbFailure != null && uiState.sourceMode == LibrarySourceMode.LOCAL -> {
+                                val (failedConn, failure) = firstSmbFailure
+                                item {
+                                    HomeEmptyStateCard(
+                                        modifier = Modifier.padding(horizontal = 16.dp),
+                                        title = stringResource(Res.string.library_server_load_failed, failedConn.name),
+                                        message = failure?.let { stringResource(it.message()) }.orEmpty(),
+                                        actionLabel = stringResource(Res.string.action_retry),
+                                        onActionClick = {
+                                            if (!isUpdatingAll && !isCleaningLibrary) {
+                                                isUpdatingAll = true
+                                                coroutineScope.launch {
+                                                    try {
+                                                        withContext(Dispatchers.Default) {
+                                                            updateAllLibrarySources()
+                                                        }
+                                                        serverShelvesRequest++
+                                                    } catch (cancelled: CancellationException) {
+                                                        throw cancelled
+                                                    } catch (err: Throwable) {
+                                                        AppDiagnostics.recordError(
+                                                            "LibraryScreen",
+                                                            "Library retry failed: ${err.message}",
+                                                            err,
+                                                        )
+                                                        val detail = AppDiagnostics.userMessageFor(err, "Unknown error")
+                                                        NuvioToastController.show(
+                                                            getString(Res.string.library_update_failed, detail),
+                                                            durationMillis = 4500L,
+                                                        )
+                                                    } finally {
+                                                        isUpdatingAll = false
+                                                    }
+                                                }
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                            else -> item {
+                                HomeEmptyStateCard(
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                    title = when (uiState.sourceMode) {
+                                        LibrarySourceMode.LOCAL -> stringResource(Res.string.library_empty_title)
+                                        LibrarySourceMode.TRAKT -> stringResource(Res.string.library_trakt_empty_title)
+                                        LibrarySourceMode.SIMKL -> stringResource(Res.string.library_simkl_empty_title)
+                                        LibrarySourceMode.MDBLIST -> stringResource(Res.string.library_mdblist_empty_title)
+                                    },
+                                    message = when (uiState.sourceMode) {
+                                        LibrarySourceMode.LOCAL -> stringResource(Res.string.library_empty_message)
+                                        LibrarySourceMode.TRAKT -> stringResource(Res.string.library_trakt_empty_message)
+                                        LibrarySourceMode.SIMKL -> stringResource(Res.string.library_simkl_empty_message)
+                                        LibrarySourceMode.MDBLIST -> stringResource(Res.string.library_mdblist_empty_message)
+                                    },
+                                )
+                            }
                         }
                     }
 
@@ -560,6 +799,177 @@ fun LibraryScreen(
             }
         }
     }
+
+    NuvioStatusModal(
+        title = stringResource(Res.string.library_clean_confirm_title),
+        message = stringResource(Res.string.library_clean_confirm_message),
+        isVisible = showCleanConfirm,
+        isBusy = isCleaningLibrary,
+        destructive = false,
+        confirmText = stringResource(Res.string.library_clean_confirm_action),
+        dismissText = stringResource(Res.string.action_cancel),
+        onConfirm = {
+            if (isCleaningLibrary) return@NuvioStatusModal
+            isCleaningLibrary = true
+            coroutineScope.launch {
+                try {
+                    val result = withContext(Dispatchers.Default) {
+                        cleanLibrary()
+                    }
+                    serverShelvesRequest++
+                    showCleanConfirm = false
+                    val msg = if (result.removedItems > 0) {
+                        getString(Res.string.library_clean_done, result.removedItems)
+                    } else {
+                        getString(Res.string.library_clean_empty)
+                    }
+                    NuvioToastController.show(msg)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (err: Throwable) {
+                    AppDiagnostics.recordError(
+                        "LibraryScreen",
+                        "Clean library failed: ${err.message}",
+                        err,
+                    )
+                    showCleanConfirm = false
+                    val detail = AppDiagnostics.userMessageFor(err, "Unknown error")
+                    NuvioToastController.show(
+                        getString(Res.string.library_clean_failed, detail),
+                        durationMillis = 5000L,
+                    )
+                } finally {
+                    isCleaningLibrary = false
+                }
+            }
+        },
+        onDismiss = {
+            if (!isCleaningLibrary) {
+                showCleanConfirm = false
+            }
+        },
+    )
+}
+
+private data class UnifiedLibraryStats(
+    val totalTitles: Int = 0,
+    val movieCount: Int = 0,
+    val seriesCount: Int = 0,
+    val episodeCount: Int = 0,
+    val fileCount: Int = 0,
+)
+
+@Composable
+private fun LibraryActionChip(
+    label: String,
+    icon: ImageVector,
+    loading: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(18.dp)
+    Surface(
+        modifier = Modifier
+            .clip(shape)
+            .nuvioFocusBorder(shape, borderWidth = 2.dp)
+            .clickable(enabled = enabled, onClick = onClick),
+        shape = shape,
+        color = colorScheme.surfaceContainerHigh,
+    ) {
+        Row(
+            modifier = Modifier
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .shimmer(loading),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = if (enabled) colorScheme.onSurface else colorScheme.onSurface.copy(alpha = 0.45f),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (enabled) colorScheme.onSurface else colorScheme.onSurface.copy(alpha = 0.45f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun LibrarySmbProgressBanner(
+    isUpdatingAll: Boolean,
+    smbProvider: SmbProvider,
+    modifier: Modifier = Modifier,
+) {
+    val smbProgressMap by smbProvider.progress.collectAsStateWithLifecycle()
+    val activeSmbProgress = remember(smbProgressMap) { smbProgressMap.values.firstOrNull() }
+    if (isUpdatingAll || activeSmbProgress != null) {
+        Spacer(modifier = Modifier.height(6.dp))
+        val colorScheme = MaterialTheme.colorScheme
+        val label = when {
+            activeSmbProgress != null && activeSmbProgress.phase == SmbIndexPhase.SCANNING ->
+                stringResource(Res.string.smb_index_scanning, activeSmbProgress.scannedDirs, activeSmbProgress.foundVideos)
+            activeSmbProgress != null && activeSmbProgress.phase == SmbIndexPhase.ENRICHING ->
+                stringResource(Res.string.smb_index_enriching, activeSmbProgress.enrichedItems, activeSmbProgress.totalToEnrich)
+            isUpdatingAll -> stringResource(Res.string.library_updating_progress)
+            else -> return
+        }
+        Column(
+            modifier = modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (activeSmbProgress != null && activeSmbProgress.phase == SmbIndexPhase.ENRICHING && activeSmbProgress.totalToEnrich > 0) {
+                val fraction = (activeSmbProgress.enrichedItems.toFloat() / activeSmbProgress.totalToEnrich.toFloat()).coerceIn(0f, 1f)
+                LinearProgressIndicator(
+                    progress = { fraction },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = colorScheme.primary,
+                    trackColor = colorScheme.surfaceVariant,
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = colorScheme.primary,
+                    trackColor = colorScheme.surfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibraryUnifiedStatsStrip(
+    stats: UnifiedLibraryStats,
+    modifier: Modifier = Modifier,
+) {
+    val parts = buildList {
+        add(stringResource(Res.string.library_summary_titles, stats.totalTitles))
+        if (stats.movieCount > 0) add(stringResource(Res.string.library_summary_movies, stats.movieCount))
+        if (stats.seriesCount > 0) add(stringResource(Res.string.library_summary_series, stats.seriesCount))
+        if (stats.episodeCount > 0) add(stringResource(Res.string.library_summary_episodes, stats.episodeCount))
+        if (stats.fileCount > 0) add(stringResource(Res.string.library_summary_files, stats.fileCount))
+    }
+    Text(
+        text = parts.joinToString(" · "),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier.fillMaxWidth(),
+    )
 }
 
 private fun LazyListScope.cloudLibraryContent(

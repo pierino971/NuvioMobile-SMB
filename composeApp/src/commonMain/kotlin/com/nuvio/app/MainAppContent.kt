@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
@@ -56,6 +57,7 @@ import com.nuvio.app.features.simkl.activeRewatchSessionId
 import com.nuvio.app.features.simkl.mediaReference
 import com.nuvio.app.core.ui.LocalPosterClickAnchor
 import com.nuvio.app.core.ui.LocalVerticalBarPadding
+import com.nuvio.app.core.ui.MediaFileDetailsDialog
 import com.nuvio.app.core.ui.PosterCardStyleRepository
 import com.nuvio.app.core.ui.collectMappedAsState
 import com.nuvio.app.features.usenet.UsenetRepository
@@ -204,7 +206,9 @@ import com.nuvio.app.features.watchprogress.toContinueWatchingItem
 import com.nuvio.app.navigation.*
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
+import com.nuvio.app.features.servers.MediaFileDetailsRequest
 import com.nuvio.app.features.servers.ServerRepository
+import com.nuvio.app.features.servers.canInspectMediaFileDetails
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -302,6 +306,7 @@ internal fun MainAppContent(
         var showExitConfirmation by rememberSaveable { mutableStateOf(false) }
         var selectedPosterActionTarget by remember { mutableStateOf<PosterActionTarget?>(null) }
         var selectedPosterAnchor by remember { mutableStateOf<PosterZoomAnchor?>(null) }
+        var fileDetailsRequest by remember { mutableStateOf<MediaFileDetailsRequest?>(null) }
         val posterOverlayHazeState = rememberHazeState()
         var selectedContinueWatchingForActions by remember { mutableStateOf<ContinueWatchingItem?>(null) }
         var selectedContinueWatchingZoomAnchor by remember { mutableStateOf<PosterZoomAnchor?>(null) }
@@ -986,6 +991,55 @@ internal fun MainAppContent(
             }
         }
 
+        fun onPlayDirectSmbFile(
+            connectionId: String,
+            file: com.nuvio.app.features.servers.smb.SmbBrowseItem,
+        ) = coroutineScope.launch {
+            try {
+                val playback = withContext(Dispatchers.Default) {
+                    com.nuvio.app.features.servers.ServerPlayback.prepareDirectSmb(connectionId, file)
+                }
+                val connectionName = ServerRepository.connection(connectionId)?.name ?: "SMB"
+                val playerLaunch = PlayerLaunch(
+                    profileId = activePlaybackProfileId,
+                    title = file.parsedTitle.ifBlank { file.name },
+                    sourceUrl = playback.url,
+                    sourceFilename = file.name,
+                    sourceHeaders = playback.headers,
+                    externalSubtitles = playback.subtitles,
+                    streamTitle = file.name,
+                    streamSubtitle = connectionName,
+                    providerName = connectionName,
+                    providerAddonId = "smb_browse:$connectionId",
+                    contentType = com.nuvio.app.features.servers.smb.SMB_BROWSE_CONTENT_TYPE,
+                    videoId = "smb_browse:$connectionId:${file.relativePath}",
+                    // Keep parentMetaId blank so temporary/unindexed playback never pollutes track preferences or watch progress.
+                    parentMetaId = "",
+                    parentMetaType = com.nuvio.app.features.servers.smb.SMB_BROWSE_CONTENT_TYPE,
+                    initialPositionMs = 0L,
+                )
+                if (playerSettingsUiState.externalPlayerEnabled) {
+                    openExternalPlayback(playerLaunch)
+                } else {
+                    val launchId = PlayerLaunchStore.put(playerLaunch)
+                    navController.navigate(PlayerRoute(launchId = launchId, title = playerLaunch.title))
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (err: Throwable) {
+                com.nuvio.app.core.diagnostics.AppDiagnostics.recordError(
+                    "SmbFolderBrowser",
+                    "Direct SMB playback failed for ${file.name}: ${err.message}",
+                    err,
+                )
+                val detail = com.nuvio.app.core.diagnostics.AppDiagnostics.userMessageFor(err, "Playback error")
+                NuvioToastController.show(
+                    getString(Res.string.smb_browser_play_failed, detail),
+                    durationMillis = 4500L,
+                )
+            }
+        }
+
         fun launchPlaybackWithDownloadPreference(
             type: String,
             videoId: String,
@@ -1529,6 +1583,15 @@ internal fun MainAppContent(
                                         activateTab(AppScreenTab.Settings)
                                     }
                                 },
+                                onBrowseSmbFolder = { connectionId, rootPath, folderName ->
+                                    navController.navigate(
+                                        SmbFolderBrowserRoute(
+                                            connectionId = connectionId,
+                                            rootPath = rootPath,
+                                            folderName = folderName,
+                                        ),
+                                    )
+                                },
                                 onDownloadsClick = { navController.navigate(DownloadsRoute(downloadsTitle)) },
                                 onCalendarClick = { navController.navigate(CalendarRoute(calendarTitle)) },
                                 onContinueWatchingClick = onContinueWatchingClick,
@@ -1814,6 +1877,17 @@ internal fun MainAppContent(
                         onPosterLongClick = openPosterActions,
                     )
                 }
+                entry<SmbFolderBrowserRoute> { route ->
+                    com.nuvio.app.features.library.SmbFolderBrowserScreen(
+                        connectionId = route.connectionId,
+                        rootPath = route.rootPath,
+                        folderName = route.folderName,
+                        onBack = rememberGuardedPopBackStack(navController, route),
+                        onPlayFile = { connectionId, file ->
+                            onPlayDirectSmbFile(connectionId, file)
+                        },
+                    )
+                }
                     }.let { provider ->
                         { key ->
                             routeDisposalDecorator.register(
@@ -1856,7 +1930,8 @@ internal fun MainAppContent(
                         isInLibrary = posterActionTarget.libraryItem == null &&
                             libraryMembershipLookup.contains(preview.id, preview.type),
                         anchor = selectedPosterAnchor,
-                        actions = listOf(
+                        actions = buildList {
+                            add(
                             PosterZoomOverlayAction(
                                 icon = if (isSaved) Icons.Default.DeleteOutline else Icons.Default.Add,
                                 label = if (isSaved) {
@@ -1955,6 +2030,8 @@ internal fun MainAppContent(
                                     }
                                 },
                             ),
+                            )
+                            add(
                             PosterZoomOverlayAction(
                                 icon = Icons.AutoMirrored.Filled.PlaylistAdd,
                                 label = stringResource(Res.string.library_manage_lists),
@@ -1981,6 +2058,8 @@ internal fun MainAppContent(
                                     }
                                 },
                             ),
+                            )
+                            add(
                             PosterZoomOverlayAction(
                                 icon = if (isWatched) Icons.Default.CheckCircle else Icons.Default.CheckCircleOutline,
                                 label = if (isWatched) {
@@ -1994,7 +2073,23 @@ internal fun MainAppContent(
                                     }
                                 },
                             ),
-                        ),
+                            )
+                            if (canInspectMediaFileDetails(id = preview.id, type = preview.type)) {
+                                add(
+                                    PosterZoomOverlayAction(
+                                        icon = Icons.Default.Folder,
+                                        label = stringResource(Res.string.media_file_details_action),
+                                        onSelected = {
+                                            fileDetailsRequest = MediaFileDetailsRequest.CatalogItem(
+                                                type = preview.type,
+                                                metaId = preview.id,
+                                                title = preview.name,
+                                            )
+                                        },
+                                    ),
+                                )
+                            }
+                        },
                         hazeState = posterOverlayHazeState,
                         onDismissed = {
                             selectedPosterActionTarget = null
@@ -2059,6 +2154,29 @@ internal fun MainAppContent(
                                         ),
                                     )
                                 }
+                                if (canInspectMediaFileDetails(
+                                        id = item.parentMetaId,
+                                        type = item.parentMetaType,
+                                        videoId = item.videoId,
+                                    )
+                                ) {
+                                    add(
+                                        PosterZoomOverlayAction(
+                                            icon = Icons.Default.Folder,
+                                            label = stringResource(Res.string.media_file_details_action),
+                                            onSelected = {
+                                                fileDetailsRequest = MediaFileDetailsRequest.CatalogItem(
+                                                    type = item.parentMetaType,
+                                                    metaId = item.parentMetaId,
+                                                    videoId = item.videoId,
+                                                    season = item.seasonNumber,
+                                                    episode = item.episodeNumber,
+                                                    title = item.title,
+                                                )
+                                            },
+                                        ),
+                                    )
+                                }
                                 add(
                                     PosterZoomOverlayAction(
                                         icon = Icons.Default.DeleteOutline,
@@ -2097,9 +2215,34 @@ internal fun MainAppContent(
                 onMarkWatched = selectedContinueWatchingForActions
                     ?.takeIf { it.canMarkWatched() }
                     ?.let { item -> { onContinueWatchingMarkWatched(item) } },
+                onFileDetailsClick = selectedContinueWatchingForActions
+                    ?.takeIf { item ->
+                        canInspectMediaFileDetails(
+                            id = item.parentMetaId,
+                            type = item.parentMetaType,
+                            videoId = item.videoId,
+                        )
+                    }
+                    ?.let { item ->
+                        {
+                            fileDetailsRequest = MediaFileDetailsRequest.CatalogItem(
+                                type = item.parentMetaType,
+                                metaId = item.parentMetaId,
+                                videoId = item.videoId,
+                                season = item.seasonNumber,
+                                episode = item.episodeNumber,
+                                title = item.title,
+                            )
+                        }
+                    },
                 onRemove = {
                     selectedContinueWatchingForActions?.let(onContinueWatchingRemove)
                 },
+            )
+
+            MediaFileDetailsDialog(
+                request = fileDetailsRequest,
+                onDismiss = { fileDetailsRequest = null },
             )
 
             TrackingListPickerDialog(

@@ -1363,6 +1363,11 @@ object WatchProgressRepository {
         contentEndPercent: Double? = null,
     ) {
         val targetProfileId = session.profileId
+        if (session.contentType == com.nuvio.app.features.servers.smb.SMB_BROWSE_CONTENT_TYPE ||
+            session.parentMetaType == com.nuvio.app.features.servers.smb.SMB_BROWSE_CONTENT_TYPE
+        ) {
+            return
+        }
         val positionMs = snapshot.positionMs.coerceAtLeast(0L)
         val durationMs = snapshot.durationMs.coerceAtLeast(0L)
         // The credits marker says where the content really ends, and the tracker reads the same number
