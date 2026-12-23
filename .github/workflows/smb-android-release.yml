@@ -27,6 +27,7 @@ jobs:
   android:
     name: Android Full APKs
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
       - name: Check out source
@@ -144,11 +145,7 @@ jobs:
             "-Pnuvio.android.distribution=full"
             "-Pnuvio.app.versionName=${ANDROID_VERSION}"
             "-Pnuvio.app.versionCode=${ANDROID_VERSION_CODE}"
-            "-Dorg.gradle.jvmargs=-Xmx7g -XX:MaxMetaspaceSize=1536m -Dfile.encoding=UTF-8"
-            "-Pkotlin.daemon.jvmargs=-Xmx3g"
-            --max-workers=2
             --no-configuration-cache
-            --no-daemon
             --stacktrace
           )
           if ! "${gradle_cmd[@]}" 2>&1 | tee "${log}"; then
